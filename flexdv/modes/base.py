@@ -66,7 +66,8 @@ class ModeEngine:
         self._tx_ending = False
         self._running = False
         self._thread: threading.Thread | None = None
-        self.diag = {"rx_packets": 0, "tx_packets": 0, "rx_rms": 0.0, "tx_peak": 0.0}
+        self.diag = {"rx_packets": 0, "tx_packets": 0, "rx_rms": 0.0, "tx_peak": 0.0,
+                     "rx_packet_len": 0, "rx_zero_tail": 0}
         self.capture = None            # list of arrays while a diagnostic capture runs
 
     # ---- lifecycle (called by the waveform core) ---------------------
@@ -83,6 +84,7 @@ class ModeEngine:
         self.on_deactivate()
 
     def start_tx(self) -> None:
+        log.info("%s transmit start (%s)", self.short, "network" if self.network_mode else "RF")
         self._mic8k = np.zeros(0, dtype=np.float32)
         self.modulator.clear()
         self.transmitting, self._tx_ending = True, False
@@ -108,6 +110,9 @@ class ModeEngine:
     def rx_packet(self, samples: np.ndarray) -> np.ndarray:
         d = self.diag
         d["rx_packets"] += 1
+        d["rx_packet_len"] = len(samples)
+        if len(samples) >= 16 and not samples[-8:].any() and samples[:-16].any():
+            d["rx_zero_tail"] += 1      # radio padded the packet with zeros (seen on 0.1.3)
         d["rx_rms"] = 0.98 * d["rx_rms"] + 0.02 * float(np.sqrt(np.mean(samples ** 2)))
         if self.capture is not None:
             self.capture.append(samples.copy())

@@ -217,6 +217,8 @@ def test_waveform_m17_over_mock_radio(cfg):
         return radio, tx, eng
     radio, tx, eng = asyncio.run(go())
     assert any("underlying_mode=DFM" in c for c in radio.commands)
+    assert "filt 0 -6000 6000" in radio.commands            # slice filter opened on mode select
+    assert not any("depth=8" in c for c in radio.commands)
     assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
     assert len(tx) > 24000 and np.max(np.abs(tx)) > 0.1
 

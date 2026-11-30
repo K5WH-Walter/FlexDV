@@ -24,6 +24,8 @@ class SliceState:
     in_use: bool = True
     client_handle: int = 0
     rf_mhz: float = 0.0
+    filter_lo: str = ""
+    filter_hi: str = ""
 
 
 @dataclass
@@ -139,8 +141,9 @@ class Waveform:
         p = f"waveform set {name} "
         lo, hi = engine.rx_filter
         tlo, thi = engine.tx_filter
-        for cmd in ("tx=1", f"rx_filter low_cut={lo}", f"rx_filter high_cut={hi}", "rx_filter depth=8",
-                    f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=8",
+        # depth=256 as in the current FreeDV waveform; the radio rejects the old depth=8
+        for cmd in ("tx=1", f"rx_filter low_cut={lo}", f"rx_filter high_cut={hi}", "rx_filter depth=256",
+                    f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=256",
                     f"udpport={self.udp_port}"):
             await self.api.command(p + cmd)
         log.info("registered %s (%s) rx_in=%08x tx_in=%08x", name, engine.name, reg.rx_in, reg.tx_in)
@@ -186,6 +189,10 @@ class Waveform:
             s.tx = kv["tx"] == "1"
         if "RF_frequency" in kv:
             s.rf_mhz = float(kv["RF_frequency"])
+        if "filter_lo" in kv or "filter_hi" in kv:
+            s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
+            if sid == self.active_slice:
+                log.info("slice %d filter now %s .. %s Hz", sid, s.filter_lo, s.filter_hi)
         if kv.get("in_use") == "0":
             s.in_use = False
             if sid == self.active_slice:
@@ -214,12 +221,25 @@ class Waveform:
             eng = self.engines[mode]
             eng.activate()
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
+            asyncio.ensure_future(self._set_slice_filter(sid, eng))
             if eng.network_mode:
                 asyncio.ensure_future(self._hold_rfpower())
             if self.ctx.net:
                 self.ctx.net.mode_selected(mode, eng)
 
+    async def _set_slice_filter(self, sid: int, eng) -> None:
+        """Open the slice filter for the mode, as freedv-flex does on every mode change."""
+        lo, hi = eng.rx_filter
+        code, msg = await self.api.command(f"filt {sid} {lo} {hi}")
+        if code:
+            log.warning("slice %d filter %d..%d refused: %08x %s", sid, lo, hi, code, msg)
+        else:
+            log.info("slice %d filter set to %d..%d Hz for %s", sid, lo, hi, eng.short)
+
     def _on_interlock(self, kv: dict) -> None:
+        if "state" in kv:
+            log.info("interlock %s (source=%s, tx_client=%s)", kv.get("state"), kv.get("source", "-"),
+                     kv.get("tx_client_handle", "-"))
         if self.active_mode is None or self.active_slice is None:
             return
         handle = kv.get("tx_client_handle")
@@ -256,4 +276,5 @@ class Waveform:
                 "registered": list(self.regs), "active_slice": self.active_slice,
                 "active_mode": self.active_mode, "transmitting": self.transmitting,
                 "frequency_mhz": s.rf_mhz if s else None,
+                "slice_filter": f"{s.filter_lo} .. {s.filter_hi} Hz" if s and s.filter_lo else "",
                 "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}
