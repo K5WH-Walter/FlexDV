@@ -213,7 +213,7 @@ def test_waveform_m17_over_mock_radio(cfg):
         radio.status("interlock state=READY tx_client_handle=0x1A2B3C4D")
         await asyncio.sleep(0.1)
         await wf.stop()
-        tx = np.concatenate(radio.received.get(ids["tx_stream_out_id"], [np.zeros(0)]))
+        tx = np.concatenate(radio.received.get(ids["tx_stream_in_id"], [np.zeros(0)]))   # reply on the incoming id
         return radio, tx, eng
     radio, tx, eng = asyncio.run(go())
     assert any("underlying_mode=DFM" in c for c in radio.commands)

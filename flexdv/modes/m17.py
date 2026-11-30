@@ -107,7 +107,7 @@ class M17Engine(ModeEngine):
                 d["best_sync"] = max(0.99 * d["best_sync"], fr.score)
                 if fr.sync == m17lib.SYNC_LSF:
                     lsf, err = m17lib.decode_lsf(fr.payload)
-                    if not m17lib.lsf_crc_ok(lsf):
+                    if fr.score < 0.85 or not m17lib.lsf_crc_ok(lsf):   # weak sync + lucky CRC = junk
                         d["lsf_bad"] += 1
                         continue
                     d["lsf_ok"] += 1

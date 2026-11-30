@@ -146,7 +146,8 @@ class Waveform:
                     f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=256",
                     f"udpport={self.udp_port}"):
             await self.api.command(p + cmd)
-        log.info("registered %s (%s) rx_in=%08x tx_in=%08x", name, engine.name, reg.rx_in, reg.tx_in)
+        log.info("registered %s (%s) rx_in=%08x tx_in=%08x (radio also listed rx_out=%08x tx_out=%08x)",
+                 name, engine.name, reg.rx_in, reg.tx_in, reg.rx_out, reg.tx_out)
 
     # ---- realtime audio ---------------------------------------------
     def on_audio(self, pkt: vita.VitaPacket) -> None:
@@ -160,12 +161,17 @@ class Waveform:
         samples = pkt.mono()
         if direction == "rx":
             out = engine.rx_packet(samples)
-            sid = reg.rx_out
         else:
             out = engine.tx_packet(samples)
             out = out * (10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20))
-            sid = reg.tx_out
-        self._vita.transport.sendto(self.packetizers[sid].build(out))
+        # Reply on the stream id the radio used for this packet, exactly as
+        # freedv-flex does (FlexVitaTask: txStreamId_ = packet->stream_id).
+        # The *_out ids from "waveform create" are not what the radio listens on.
+        sid = pkt.stream_id
+        pz = self.packetizers.get(sid)
+        if pz is None:
+            pz = self.packetizers[sid] = vita.AudioPacketizer(sid)
+        self._vita.transport.sendto(pz.build(out))
 
     # ---- status from the radio --------------------------------------
     def _on_status(self, name: str, obj: str, kv: dict) -> None:
