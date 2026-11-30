@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   pull_request:
 
+permissions:
+  contents: write   # lets the tag build attach the waveform file to the release
+
 jobs:
   test:
     runs-on: ubuntu-24.04
