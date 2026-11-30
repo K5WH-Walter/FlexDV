@@ -132,3 +132,41 @@ class SampleFifo:
 
 def db_to_gain(db: float) -> float:
     return float(10 ** (db / 20))
+
+
+class FmSubcarrier:
+    """Software FM on an audio subcarrier, for running FM modes over a DIGU slice.
+
+    TX: baseband (same units as the DFM path: 1.0 ~= `hz_per_unit` Hz deviation)
+        -> cos(2*pi*(fc + k*v)) audio.   RX: audio -> complex mix to 0 Hz -> LPF ->
+        frequency discriminator -> baseband units.
+    """
+
+    def __init__(self, fc: float = 6000.0, hz_per_unit: float = 1600.0, fs: float = 24000.0, amp: float = 0.5):
+        self.fc, self.k, self.fs, self.amp = fc, hz_per_unit, fs, amp
+        self.tx_phase = 0.0
+        self.rx_n = 0
+        n = np.arange(-40, 41)
+        cutoff = 5500.0 / fs
+        h = 2 * cutoff * np.sinc(2 * cutoff * n) * np.hamming(len(n))
+        self.lpf = (h / h.sum()).astype(np.float32)
+        self.rx_state = np.zeros(len(self.lpf) - 1, dtype=np.complex64)
+        self.prev = np.complex64(1.0)
+
+    def modulate(self, v: np.ndarray) -> np.ndarray:
+        inc = 2 * np.pi * (self.fc + self.k * np.asarray(v, dtype=np.float64)) / self.fs
+        ph = self.tx_phase + np.cumsum(inc)
+        self.tx_phase = float(ph[-1] % (2 * np.pi)) if len(ph) else self.tx_phase
+        return (self.amp * np.cos(ph)).astype(np.float32)
+
+    def demodulate(self, x: np.ndarray) -> np.ndarray:
+        n = self.rx_n + np.arange(len(x))
+        self.rx_n += len(x)
+        z = np.asarray(x, dtype=np.float32) * np.exp(-2j * np.pi * self.fc * n / self.fs).astype(np.complex64)
+        buf = np.concatenate([self.rx_state, z])
+        y = np.convolve(buf, self.lpf, mode="valid")
+        self.rx_state = buf[len(buf) - len(self.rx_state):]
+        prev = np.concatenate([[self.prev], y[:-1]])
+        self.prev = y[-1] if len(y) else self.prev
+        f = np.angle(y * np.conj(prev)) * self.fs / (2 * np.pi)
+        return (f / self.k).astype(np.float32)

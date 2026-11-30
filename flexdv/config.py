@@ -30,6 +30,9 @@ DEFAULTS: dict[str, Any] = {
         "tx_level_db": 0.0,
         "rx_invert": False,        # flip if your DFM receive polarity is reversed
         "tx_invert": False,
+        "lab_modes": True,         # also register M17F / M17N / M17U for testing
+        "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
+        "tx_test_level": 0.5,
     },
     "ambe": {
         "mode": "auto",            # auto | usb | network
@@ -40,6 +43,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "modes": {
         "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "M17": True,
+        "M17F": True, "M17N": True, "M17U": True,
     },
     "dmr": {
         "operation": "rf",         # rf | network
@@ -244,6 +248,11 @@ def validate(c: dict) -> list[str]:
     for k in ("dg_id_tx", "dg_id_rx"):
         if k in y and not (0 <= int(y[k]) <= 99):
             errs.append("YSF DG-ID must be 0-99.")
+    r = c.get("radio", {})
+    if "tx_test" in r and r["tx_test"] not in ("off", "tone1k", "tone3k", "tone5k", "noise"):
+        errs.append("Unknown transmit test signal.")
+    if "tx_test_level" in r and not (0.0 < float(r["tx_test_level"]) <= 2.0):
+        errs.append("Test level must be between 0 and 2.")
     amb = c.get("ambe", {})
     if "mode" in amb and amb["mode"] not in ("auto", "usb", "network"):
         errs.append("AMBE location must be auto, usb or network.")

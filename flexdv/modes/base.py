@@ -50,6 +50,8 @@ class ModeEngine:
     rx_filter = (-4800, 4800)
     tx_filter = (0, 4800)
     needs_ambe: bool = True
+    #: radio mode the waveform rides on ("waveform create ... underlying_mode=")
+    underlying: str = "DFM"
 
     def __init__(self, ctx: "WaveformContext"):
         self.ctx = ctx
@@ -136,10 +138,31 @@ class ModeEngine:
         self.diag["tx_packets"] += 1
         if self.network_mode:
             return np.zeros(len(mic), dtype=np.float32)   # RF power is held at 0
-        out = self.modulator.read(len(mic))
+        test = self.ctx.config.get("radio", "tx_test", default="off")
+        if test and test != "off":
+            return self._test_signal(test, len(mic))
+        out = self.shape_tx(self.modulator.read(len(mic)))
         if len(out):
             self.diag["tx_peak"] = max(0.95 * self.diag["tx_peak"], float(np.max(np.abs(out))))
         return out
+
+    def _test_signal(self, kind: str, n: int) -> np.ndarray:
+        """Lab: a known signal instead of the mode, to measure the radio's TX path."""
+        level = float(self.ctx.config.get("radio", "tx_test_level", default=0.5))
+        if kind == "noise":
+            return (np.random.default_rng().standard_normal(n) * level / 3).astype(np.float32)
+        freq = {"tone1k": 1000.0, "tone3k": 3000.0, "tone5k": 5000.0}.get(kind, 1000.0)
+        ph = getattr(self, "_test_phase", 0.0) + 2 * np.pi * freq / 24000 * np.arange(1, n + 1)
+        self._test_phase = float(ph[-1] % (2 * np.pi))
+        return (level * np.sin(ph)).astype(np.float32)
+
+    def shape_tx(self, baseband: np.ndarray) -> np.ndarray:
+        """Hook: turn modem baseband into what the underlying radio mode needs."""
+        return baseband
+
+    def shape_rx(self, audio: np.ndarray) -> np.ndarray:
+        """Hook: turn the radio's audio into discriminator-style baseband."""
+        return audio
 
     # ---- worker ------------------------------------------------------
     def _worker(self) -> None:
@@ -161,7 +184,7 @@ class ModeEngine:
                 rx = self._rxq.get_nowait()
                 did = True
                 if not self.transmitting:
-                    self.demodulate(rx)
+                    self.demodulate(self.shape_rx(rx))
             except queue.Empty:
                 pass
             except Exception:

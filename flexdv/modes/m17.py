@@ -155,3 +155,33 @@ class M17Engine(ModeEngine):
         self.play_voice(np.concatenate([self.c2rx.decode(payload16[:8]), self.c2rx.decode(payload16[8:])]))
         if fn & 0x8000:
             self.status.state = "idle"
+
+
+# ---- Lab variants: the same M17 modem over different radio modes -------------
+class M17OverFM(M17Engine):
+    short, name, underlying = "M17F", "M17 (lab: FM)", "FM"
+
+
+class M17OverNFM(M17Engine):
+    short, name, underlying = "M17N", "M17 (lab: NFM)", "NFM"
+
+
+class M17OverDIGU(M17Engine):
+    """FM done in software on a 6 kHz audio subcarrier inside a DIGU passband."""
+    short, name, underlying = "M17U", "M17 (lab: DIGU + software FM)", "DIGU"
+    rx_filter = (500, 11500)
+    tx_filter = (500, 11500)
+
+    def __init__(self, ctx):
+        from ..dsp import FmSubcarrier
+        super().__init__(ctx)
+        self.fm = FmSubcarrier()
+
+    def shape_tx(self, baseband):
+        return self.fm.modulate(baseband) if len(baseband) else baseband
+
+    def shape_rx(self, audio):
+        return self.fm.demodulate(audio)
+
+
+LAB_VARIANTS = [M17OverFM, M17OverNFM, M17OverDIGU]

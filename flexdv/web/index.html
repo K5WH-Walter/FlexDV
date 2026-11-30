@@ -293,6 +293,16 @@
     <div class="kv" id="dg-kv"></div>
   </div>
   <div class="card">
+    <h2>Lab: which radio mode works for M17</h2>
+    <p class="hint">The same M17 modem is offered on four slice modes, each riding a different radio mode underneath: <b>M17</b> (DFM), <b>M17F</b> (FM), <b>M17N</b> (narrow FM) and <b>M17U</b> (DIGU, with FM done in software). Try receive and transmit in each one, and compare Frames OK and the transmitted width.</p>
+    <h2 style="margin-top:14px">Transmit test signal</h2>
+    <p class="hint">While this is on, keying up in any FlexDV mode sends the chosen test signal instead of M17. A 1 kHz tone on an FM-type mode should show sidebands every 1 kHz, as wide as the deviation. Set it back to Off and click Save when you're done.</p>
+    <div class="grid">
+      <label>Test signal<select data-k="radio.tx_test"><option value="off">Off (normal)</option><option value="tone1k">1 kHz tone</option><option value="tone3k">3 kHz tone</option><option value="tone5k">5 kHz tone</option><option value="noise">Noise</option></select></label>
+      <label>Test level (0.1 - 2.0)<input data-k="radio.tx_test_level" type="number" step="0.1" min="0.05" max="2"></label>
+    </div>
+  </div>
+  <div class="card">
     <h2>Record receive audio</h2>
     <p class="hint">Records what the radio sends the active FlexDV mode while an M17 station is transmitting. Download the WAV file and send it to Claude for analysis.</p>
     <div class="row"><button class="btn" id="cap-go" type="button">Record 6 seconds</button>

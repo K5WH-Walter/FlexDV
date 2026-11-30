@@ -266,3 +266,31 @@ def test_tx_watchdog_unkeys_a_stuck_radio(cfg):
         return radio.commands, wf.transmitting
     cmds, transmitting = asyncio.run(go())
     assert "xmit 0" in cmds and not transmitting
+
+
+def test_m17_over_digu_software_fm_loopback(cfg):
+    """M17U: modem baseband -> software FM on a 6 kHz subcarrier -> back."""
+    from flexdv.modes.m17 import M17OverDIGU
+    tx = M17OverDIGU(WaveformContext(cfg))
+    tx.start_tx()
+    t = np.arange(160) / 8000
+    for k in range(25):
+        tx.encode_voice(0.3 * np.sin(2 * np.pi * 500 * (t + k * 0.02)))
+    tx.end_tx()
+    audio = np.concatenate([tx.tx_packet(np.zeros(180)) for _ in range(int(len(tx.modulator) / 180) + 2)])
+    spec = np.abs(np.fft.rfft(audio)); f = np.fft.rfftfreq(len(audio), 1 / 24000)
+    assert 3000 < f[np.argmax(spec)] < 9000                  # energy sits around the subcarrier
+    rx = M17OverDIGU(WaveformContext(cfg))
+    noisy = audio + 0.01 * np.random.default_rng(5).standard_normal(len(audio)).astype(np.float32)
+    for i in range(0, len(noisy), 180):
+        rx.demodulate(rx.shape_rx(noisy[i:i + 180]))
+    assert rx.status.last_heard == "K5WH" and rx.diag["frames_ok"] >= 8
+
+
+def test_tx_test_tone(cfg):
+    cfg.update({"radio": {"tx_test": "tone1k", "tx_test_level": 0.5}})
+    e = M17Engine(WaveformContext(cfg))
+    x = np.concatenate([e.tx_packet(np.zeros(180)) for _ in range(40)])
+    f = np.fft.rfftfreq(len(x), 1 / 24000)[np.argmax(np.abs(np.fft.rfft(x)))]
+    assert abs(f - 1000) < 20 and abs(np.max(np.abs(x)) - 0.5) < 0.01
+    cfg.update({"radio": {"tx_test": "off"}})

@@ -129,7 +129,7 @@ class Waveform:
         name = WAVEFORM_PREFIX + engine.short
         await self.api.command(f"waveform remove {name}")
         code, res = await self.api.command(
-            f"waveform create name={name} mode={engine.short} underlying_mode=DFM version={__version__}")
+            f"waveform create name={name} mode={engine.short} underlying_mode={engine.underlying} version={__version__}")
         if code:
             log.error("could not register %s: %08x %s", name, code, res)
             return
@@ -153,8 +153,8 @@ class Waveform:
                     f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=256",
                     f"udpport={self.udp_port}"):
             await self.api.command(p + cmd)
-        log.info("registered %s (%s) rx_in=%08x tx_in=%08x (radio also listed rx_out=%08x tx_out=%08x)",
-                 name, engine.name, reg.rx_in, reg.tx_in, reg.rx_out, reg.tx_out)
+        log.info("registered %s (%s, underlying %s) rx_in=%08x tx_in=%08x (radio also listed rx_out=%08x tx_out=%08x)",
+                 name, engine.name, engine.underlying, reg.rx_in, reg.tx_in, reg.rx_out, reg.tx_out)
 
     # ---- realtime audio ---------------------------------------------
     def on_audio(self, pkt: vita.VitaPacket) -> None:
