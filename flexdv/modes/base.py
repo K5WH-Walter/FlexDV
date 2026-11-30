@@ -1,0 +1,196 @@
+"""Mode engine framework.
+
+Every digital mode plugs in as a ModeEngine.  The waveform core hands it
+24 kHz discriminator audio (receive) and 24 kHz microphone audio
+(transmit) one VITA packet at a time; the engine returns the same number
+of samples for the speaker or the modulator.  Heavy work (vocoder,
+FEC, Viterbi) runs in the engine's own worker thread so the realtime
+UDP path never blocks.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from ..dsp import Decim3, Interp3, SampleFifo
+
+if TYPE_CHECKING:
+    from ..waveform import WaveformContext
+
+log = logging.getLogger("flexdv.mode")
+
+VOICE_RATE = 8000
+VOICE_FRAME = 160            # 20 ms at 8 kHz
+
+
+@dataclass
+class ModeStatus:
+    state: str = "idle"                 # idle | rx | tx | net-rx | net-tx | error
+    last_heard: str = ""
+    last_heard_dest: str = ""
+    last_heard_time: float = 0.0
+    signal_quality: float = 0.0         # 0..1 sync/BER based
+    detail: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+class ModeEngine:
+    #: SmartSDR mode button text (<=4 chars) and long name
+    short: str = "????"
+    name: str = "Unknown"
+    config_key: str = ""
+    symbol_rate: int = 4800
+    # DFM filter edges (Hz) passed to "waveform set ... rx_filter/tx_filter"
+    rx_filter = (-4800, 4800)
+    tx_filter = (0, 4800)
+    needs_ambe: bool = True
+
+    def __init__(self, ctx: "WaveformContext"):
+        self.ctx = ctx
+        self.status = ModeStatus()
+        self.sps = 24000 // self.symbol_rate
+        self.speaker = SampleFifo()       # 24 kHz audio to the Flex speaker
+        self.modulator = SampleFifo()     # 24 kHz baseband to the Flex DFM modulator
+        self._rxq: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=400)
+        self._txq: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=400)
+        self._decim = Decim3()
+        self._interp = Interp3()
+        self._mic8k = np.zeros(0, dtype=np.float32)
+        self.transmitting = False
+        self._tx_ending = False
+        self._running = False
+        self._thread: threading.Thread | None = None
+
+    # ---- lifecycle (called by the waveform core) ---------------------
+    def activate(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self.on_activate()
+        self._thread = threading.Thread(target=self._worker, name=f"mode-{self.short}", daemon=True)
+        self._thread.start()
+
+    def deactivate(self) -> None:
+        self._running = False
+        self.on_deactivate()
+
+    def start_tx(self) -> None:
+        self._mic8k = np.zeros(0, dtype=np.float32)
+        self.modulator.clear()
+        self.transmitting, self._tx_ending = True, False
+        self.status.state = "net-tx" if self.network_mode else "tx"
+        self.on_tx_start()
+
+    def end_tx(self) -> None:
+        self._tx_ending = True
+        self.on_tx_end()
+
+    def tx_finished(self) -> bool:
+        return self._tx_ending and len(self.modulator) == 0
+
+    def rx_resumed(self) -> None:
+        self.transmitting = self._tx_ending = False
+        self.status.state = "idle"
+
+    @property
+    def network_mode(self) -> bool:
+        return self.ctx.config.get(self.config_key, "operation", default="rf") == "network"
+
+    # ---- realtime path (asyncio thread) ------------------------------
+    def rx_packet(self, samples: np.ndarray) -> np.ndarray:
+        if not self.network_mode:
+            try:
+                self._rxq.put_nowait(samples)
+            except queue.Full:
+                pass
+        return self.speaker.read(len(samples))
+
+    def tx_packet(self, mic: np.ndarray) -> np.ndarray:
+        try:
+            self._txq.put_nowait(mic)
+        except queue.Full:
+            pass
+        if self.network_mode:
+            return np.zeros(len(mic), dtype=np.float32)   # RF power is held at 0
+        return self.modulator.read(len(mic))
+
+    # ---- worker ------------------------------------------------------
+    def _worker(self) -> None:
+        while self._running:
+            did = False
+            try:
+                mic = self._txq.get_nowait()
+                did = True
+                if self.transmitting and not self._tx_ending:
+                    self._mic8k = np.concatenate([self._mic8k, self._decim(mic)])
+                    while len(self._mic8k) >= VOICE_FRAME:
+                        frame, self._mic8k = self._mic8k[:VOICE_FRAME], self._mic8k[VOICE_FRAME:]
+                        self.encode_voice(frame)
+            except queue.Empty:
+                pass
+            except Exception:
+                log.exception("%s tx error", self.short)
+            try:
+                rx = self._rxq.get_nowait()
+                did = True
+                if not self.transmitting:
+                    self.demodulate(rx)
+            except queue.Empty:
+                pass
+            except Exception:
+                log.exception("%s rx error", self.short)
+            try:
+                did = self.background() or did
+            except Exception:
+                log.exception("%s background error", self.short)
+            if not did:
+                time.sleep(0.002)
+
+    # ---- helpers for subclasses --------------------------------------
+    def play_voice(self, pcm8k: np.ndarray) -> None:
+        gain = 10 ** (self.ctx.config.get("radio", "rx_volume_db", default=0.0) / 20)
+        self.speaker.write(self._interp(np.asarray(pcm8k, dtype=np.float32)) * gain)
+
+    def heard(self, src: str, dst: str = "", quality: float | None = None) -> None:
+        if src and src != self.status.last_heard:
+            log.info("%s heard %s -> %s", self.short, src, dst)
+        self.status.last_heard, self.status.last_heard_dest = src, dst
+        self.status.last_heard_time = time.time()
+        if quality is not None:
+            self.status.signal_quality = quality
+
+    # ---- to implement per mode ---------------------------------------
+    def background(self) -> bool:
+        """Extra work on the mode thread (e.g. vocoding network audio)."""
+        return False
+
+    def on_activate(self) -> None: ...
+    def on_deactivate(self) -> None: ...
+    def on_tx_start(self) -> None: ...
+    def on_tx_end(self) -> None: ...
+
+    def encode_voice(self, pcm8k: np.ndarray) -> None:
+        """20 ms of 8 kHz mic audio (float -1..1): vocode, frame, modulate
+        into self.modulator, or send to the network in network mode."""
+        raise NotImplementedError
+
+    def demodulate(self, disc: np.ndarray) -> None:
+        """24 kHz DFM discriminator samples from the radio."""
+        raise NotImplementedError
+
+    def describe(self) -> dict:
+        s = self.status
+        return {"mode": self.short, "name": self.name, "state": s.state,
+                "operation": "network" if self.network_mode else "rf",
+                "last_heard": s.last_heard, "last_heard_dest": s.last_heard_dest,
+                "last_heard_time": s.last_heard_time, "quality": round(s.signal_quality, 2),
+                "detail": s.detail, "implemented": self.implemented()}
+
+    def implemented(self) -> dict:
+        return {"rf_tx": False, "rf_rx": False, "net_tx": False, "net_rx": False}

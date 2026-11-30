@@ -1,0 +1,250 @@
+"""Persistent configuration for the FlexDV multi-mode waveform.
+
+Everything the web configuration page edits lives here, stored as one JSON
+file.  Secrets (the Brandmeister hotspot security password) are never
+returned to the browser; the page only learns whether one is set.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+SECRET_KEYS = {("dmr", "network", "password")}
+
+DEFAULTS: dict[str, Any] = {
+    "station": {
+        "callsign": "",            # blank = use the callsign set in SmartSDR
+        "dmr_id": 0,               # 7-digit DMR ID (RadioID.net)
+        "dmr_ssid": 0,             # 0-99, appended for hotspot ID (dmr_id*100+ssid)
+        "location": "",
+        "latitude": 0.0,
+        "longitude": 0.0,
+    },
+    "radio": {
+        "address": "",             # blank = auto-discover over the LAN
+        "rx_volume_db": 0.0,
+        "tx_level_db": 0.0,
+        "rx_invert": False,        # flip if your DFM receive polarity is reversed
+        "tx_invert": False,
+    },
+    "ambe": {
+        "mode": "auto",            # auto | usb | network
+        "serial_port": "",         # blank = scan /dev/ttyUSB*, /dev/ttyACM*
+        "baud": 0,                 # 0 = try 460800, 230400, 921600
+        "server_host": "",         # AMBEserver on your PC / Pi
+        "server_port": 2460,
+    },
+    "modes": {
+        "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "M17": True,
+    },
+    "dmr": {
+        "operation": "rf",         # rf | network
+        "rf": {
+            "color_code": 1,
+            "timeslot": 2,
+            "talkgroup": 91,
+            "call_type": "group",  # group | private
+            "repeater_offset_khz": 0,
+        },
+        "talkgroups": [            # quick-pick list shown on the page
+            {"id": 91, "name": "Worldwide"},
+            {"id": 93, "name": "North America"},
+            {"id": 3148, "name": "Texas"},
+            {"id": 9990, "name": "Parrot (private)"},
+        ],
+        "network": {
+            "master": "3102.master.brandmeister.network",
+            "port": 62031,
+            "password": "",        # Brandmeister hotspot security password
+            "static_talkgroups": [],
+            "masters": [
+                "3101.master.brandmeister.network",
+                "3102.master.brandmeister.network",
+                "3103.master.brandmeister.network",
+                "3104.master.brandmeister.network",
+            ],
+        },
+    },
+    "dstar": {
+        "operation": "rf",
+        "rf": {
+            "rpt1": "",            # repeater callsign + module, e.g. "W5HN   B"
+            "rpt2": "",            # gateway, e.g. "W5HN   G"
+            "urcall": "CQCQCQ",
+            "my_suffix": "",
+            "message": "",         # 20-char slow-data text
+            "repeater_offset_khz": 0,
+        },
+        "reflectors": [
+            {"name": "REF030", "module": "C", "host": "", "port": 20001, "protocol": "dplus"},
+            {"name": "XRF757", "module": "A", "host": "", "port": 30001, "protocol": "dextra"},
+            {"name": "DCS006", "module": "B", "host": "", "port": 30051, "protocol": "dcs"},
+        ],
+        "network": {"reflector": "XRF757", "module": "A"},
+    },
+    "ysf": {
+        "operation": "rf",
+        "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "repeater_offset_khz": 0},
+        "reflectors": [
+            {"name": "America Link", "host": "", "port": 42000},
+        ],
+        "network": {"reflector": "America Link"},
+    },
+    "nxdn": {
+        "operation": "rf",
+        "rf": {"ran": 1, "talkgroup": 65000, "repeater_offset_khz": 0},
+        "reflectors": [
+            {"name": "TG 65000 World", "tg": 65000, "host": "", "port": 41400},
+        ],
+        "network": {"reflector": "TG 65000 World"},
+    },
+    "m17": {
+        "operation": "rf",
+        "rf": {
+            "destination": "@ALL",  # @ALL broadcast, a callsign, or "M17-XXX C"
+            "can": 0,               # channel access number 0-15
+            "repeater_offset_khz": 0,
+        },
+        "reflectors": [
+            {"name": "M17-M17", "module": "A", "host": "", "port": 17000},
+        ],
+        "network": {"reflector": "M17-M17", "module": "A"},
+    },
+}
+
+OPERATIONS = ("rf", "network")
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def default_path() -> Path:
+    env = os.environ.get("FLEXDV_CONFIG")
+    if env:
+        return Path(env)
+    for candidate in (Path("/data"), Path.home() / ".config" / "flexdv"):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write-test"
+            probe.write_text("ok")
+            probe.unlink()
+            return candidate / "flexdv.json"
+        except OSError:
+            continue
+    return Path("flexdv.json")
+
+
+class Config:
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else default_path()
+        self._lock = threading.Lock()
+        self._data = copy.deepcopy(DEFAULTS)
+        self._listeners: list = []
+        self.load()
+
+    # ---- persistence -------------------------------------------------
+    def load(self) -> None:
+        if self.path.exists():
+            with open(self.path) as f:
+                self._data = _deep_merge(DEFAULTS, json.load(f))
+
+    def save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        with open(tmp, "w") as f:
+            json.dump(self._data, f, indent=2)
+        try:
+            os.chmod(tmp, 0o600)   # file holds the hotspot password
+        except OSError:
+            pass
+        os.replace(tmp, self.path)
+
+    # ---- access ------------------------------------------------------
+    def get(self, *keys, default=None):
+        node: Any = self._data
+        for k in keys:
+            if not isinstance(node, dict) or k not in node:
+                return default
+            node = node[k]
+        return node
+
+    def public(self) -> dict:
+        """Config safe to send to the browser (secrets replaced)."""
+        data = copy.deepcopy(self._data)
+        for path in SECRET_KEYS:
+            node = data
+            for k in path[:-1]:
+                node = node[k]
+            node[path[-1] + "_set"] = bool(node.get(path[-1]))
+            node[path[-1]] = ""
+        return data
+
+    def update(self, incoming: dict) -> list[str]:
+        """Merge a change from the web page; returns validation errors."""
+        errors = validate(incoming)
+        if errors:
+            return errors
+        incoming = copy.deepcopy(incoming)
+        for path in SECRET_KEYS:          # blank secret = keep existing
+            node = incoming
+            for k in path[:-1]:
+                node = node.get(k, {}) if isinstance(node, dict) else {}
+            if isinstance(node, dict):
+                node.pop(path[-1] + "_set", None)
+                if not node.get(path[-1]):
+                    node.pop(path[-1], None)
+        with self._lock:
+            self._data = _deep_merge(self._data, incoming)
+            self.save()
+        for fn in list(self._listeners):
+            fn(self)
+        return []
+
+    def on_change(self, fn) -> None:
+        self._listeners.append(fn)
+
+
+def validate(c: dict) -> list[str]:
+    errs: list[str] = []
+    st = c.get("station", {})
+    if "callsign" in st and st["callsign"] and (len(st["callsign"]) > 9 or not st["callsign"].replace("/", "").isalnum()):
+        errs.append("Callsign must be letters/digits (max 9).")
+    if "dmr_id" in st and st["dmr_id"] and not (1_000_000 <= int(st["dmr_id"]) <= 9_999_999):
+        errs.append("DMR ID must be 7 digits.")
+    if "dmr_ssid" in st and not (0 <= int(st["dmr_ssid"]) <= 99):
+        errs.append("DMR hotspot SSID must be 0-99.")
+    for mode in ("dmr", "dstar", "ysf", "nxdn", "m17"):
+        op = c.get(mode, {}).get("operation")
+        if op is not None and op not in OPERATIONS:
+            errs.append(f"{mode}: operation must be one of {OPERATIONS}.")
+    rf = c.get("dmr", {}).get("rf", {})
+    if "color_code" in rf and not (0 <= int(rf["color_code"]) <= 15):
+        errs.append("DMR color code must be 0-15.")
+    if "timeslot" in rf and int(rf["timeslot"]) not in (1, 2):
+        errs.append("DMR timeslot must be 1 or 2.")
+    if "talkgroup" in rf and not (1 <= int(rf["talkgroup"]) <= 16_777_215):
+        errs.append("DMR talkgroup out of range.")
+    m = c.get("m17", {}).get("rf", {})
+    if "can" in m and not (0 <= int(m["can"]) <= 15):
+        errs.append("M17 CAN must be 0-15.")
+    n = c.get("nxdn", {}).get("rf", {})
+    if "ran" in n and not (0 <= int(n["ran"]) <= 63):
+        errs.append("NXDN RAN must be 0-63.")
+    y = c.get("ysf", {}).get("rf", {})
+    for k in ("dg_id_tx", "dg_id_rx"):
+        if k in y and not (0 <= int(y[k]) <= 99):
+            errs.append("YSF DG-ID must be 0-99.")
+    amb = c.get("ambe", {})
+    if "mode" in amb and amb["mode"] not in ("auto", "usb", "network"):
+        errs.append("AMBE location must be auto, usb or network.")
+    return errs

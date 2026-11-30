@@ -1,0 +1,87 @@
+"""Opens the network link for whichever mode is active in network operation."""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from .brandmeister import Brandmeister
+from .links import DExtraReflector, NxdnReflector, YsfReflector
+from .m17_reflector import M17Reflector
+
+log = logging.getLogger("flexdv.net")
+
+
+def _pick(items: list[dict], name: str) -> dict:
+    for it in items:
+        if it.get("name") == name:
+            return it
+    return items[0] if items else {}
+
+
+class NetworkManager:
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.active = None
+        self.active_mode: str | None = None
+
+    def client(self, mode: str):
+        return self.active if self.active_mode == mode else None
+
+    def mode_selected(self, mode: str, engine) -> None:
+        asyncio.ensure_future(self._switch(mode, engine))
+
+    async def reconnect(self) -> None:
+        """Called after the config page saves (new talkgroup, reflector...)."""
+        if self.active_mode and self.active and self.active.listener:
+            await self._switch(self.active_mode, self.active.listener, force=True)
+
+    async def _switch(self, mode: str, engine, force: bool = False) -> None:
+        if self.active and (force or self.active_mode != mode or not engine.network_mode):
+            await self.active.stop()
+            self.active, self.active_mode = None, None
+        if not engine.network_mode or self.active:
+            return
+        cli = self._build(mode)
+        if cli is None:
+            return
+        cli.listener = engine
+        self.active, self.active_mode = cli, mode
+        try:
+            await cli.start()
+        except OSError as e:
+            cli.state = f"error: {e}"
+            log.error("%s network link failed: %s", mode, e)
+
+    def _build(self, mode: str):
+        c, cs = self.ctx.config, self.ctx.callsign
+        if mode == "DMR":
+            st, net, rf = c.get("station"), c.get("dmr", "network"), c.get("dmr", "rf")
+            rid = int(st["dmr_id"]) * 100 + int(st["dmr_ssid"]) if st["dmr_ssid"] else int(st["dmr_id"])
+            return Brandmeister(cs, rid, net.get("password", ""), net["master"], int(net.get("port", 62031)),
+                                cc=int(rf["color_code"]), lat=float(st["latitude"]), lon=float(st["longitude"]),
+                                location=st["location"], slot=int(rf["timeslot"]))
+        if mode == "M17":
+            sel = c.get("m17", "network")
+            r = _pick(c.get("m17", "reflectors"), sel["reflector"])
+            return M17Reflector(cs, r.get("name", ""), sel.get("module") or r.get("module", "A"),
+                                r.get("host", ""), int(r.get("port", 17000)))
+        if mode == "YSF":
+            r = _pick(c.get("ysf", "reflectors"), c.get("ysf", "network", "reflector"))
+            return YsfReflector(cs, r.get("host", ""), int(r.get("port", 42000)))
+        if mode == "NXDN":
+            r = _pick(c.get("nxdn", "reflectors"), c.get("nxdn", "network", "reflector"))
+            return NxdnReflector(cs, int(r.get("tg", 65000)), r.get("host", ""), int(r.get("port", 41400)))
+        if mode == "DSTR":
+            sel = c.get("dstar", "network")
+            r = _pick(c.get("dstar", "reflectors"), sel["reflector"])
+            if r.get("protocol", "dextra") != "dextra":
+                log.warning("D-Star %s protocol not supported yet; use an XRF/XLX (DExtra) reflector",
+                            r.get("protocol"))
+                return None
+            return DExtraReflector(cs, sel.get("module") or r.get("module", "A"), r.get("host", ""),
+                                   int(r.get("port", 30001)))
+        return None
+
+    def describe(self) -> dict:
+        return {"mode": self.active_mode,
+                "state": getattr(self.active, "state", "idle") if self.active else "idle"}

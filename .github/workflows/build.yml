@@ -1,0 +1,42 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: libcodec2 + libm17
+        run: |
+          sudo apt-get update && sudo apt-get install -y libcodec2-dev cmake
+          git clone https://github.com/M17-Project/libm17.git /tmp/libm17
+          git -C /tmp/libm17 checkout 49c3010ab180108286178051be882947ecc14e74
+          cmake -S /tmp/libm17 -B /tmp/libm17/build -DBUILD_STATIC_LIB=OFF -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/libm17/build -j
+      - run: pip install -r requirements.txt pytest
+      - run: LIBM17=/tmp/libm17/build/libm17.so python -m pytest -q tests
+
+  waveform:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build arm64 waveform for FLEX-8000 / Aurora
+        run: |
+          VER=${GITHUB_REF_NAME#v}
+          docker buildx build --platform linux/arm64 \
+            --output type=oci,compression=gzip,dest=flexdv-waveform-${VER}.tar.gz --tag flexdv-waveform .
+      - uses: actions/upload-artifact@v4
+        with: { name: flexdv-waveform, path: "flexdv-waveform-*.tar.gz" }
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with: { files: "flexdv-waveform-*.tar.gz" }

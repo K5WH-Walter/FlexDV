@@ -1,0 +1,228 @@
+import asyncio
+import hashlib
+import os
+import socket
+import struct
+import threading
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("LIBM17", "/home/claude/ref/libm17/build/libm17.so")
+
+from flexdv.ambe import dv3000
+from flexdv.config import Config
+from flexdv.modes import m17lib
+from flexdv.modes.m17 import M17Engine
+from flexdv.net.brandmeister import Brandmeister, build_rptc, dmr_burst_ambe
+from flexdv.net.m17_reflector import M17Reflector
+from flexdv.waveform import Waveform, WaveformContext
+from tests.mock_radio import MockRadio
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    c = Config(tmp_path / "cfg.json")
+    c.update({"station": {"callsign": "K5WH"}})
+    return c
+
+
+# ---------------- config ----------------
+def test_password_never_leaves(cfg):
+    assert cfg.update({"dmr": {"network": {"password": "s3cret"}}}) == []
+    pub = cfg.public()
+    assert pub["dmr"]["network"]["password"] == "" and pub["dmr"]["network"]["password_set"]
+    # saving the page with a blank password keeps the stored one
+    cfg.update({"dmr": {"network": {"password": "", "password_set": True, "master": "x"}}})
+    assert cfg.get("dmr", "network", "password") == "s3cret"
+    assert oct(os.stat(cfg.path).st_mode & 0o777) == "0o600"
+
+
+def test_validation(cfg):
+    assert cfg.update({"dmr": {"rf": {"timeslot": 3}}})
+    assert cfg.update({"station": {"dmr_id": 12}})
+    assert cfg.update({"m17": {"operation": "bogus"}})
+    assert not cfg.update({"dmr": {"rf": {"timeslot": 1, "talkgroup": 3148}}})
+
+
+# ---------------- AMBE ----------------
+class FakeAmbeServer(threading.Thread):
+    """Answers like a DV3000 behind AMBEserver."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.ratep = None
+
+    def run(self):
+        while True:
+            data, addr = self.sock.recvfrom(1024)
+            t = data[3]
+            if t == dv3000.TYPE_CTRL:
+                f = data[4]
+                if f == dv3000.F_RESET:
+                    out = dv3000.packet(0, bytes([dv3000.F_READY]))
+                elif f == dv3000.F_PRODID:
+                    out = dv3000.packet(0, bytes([f]) + b"AMBE3000R\x00")
+                elif f == dv3000.F_VERSTRING:
+                    out = dv3000.packet(0, bytes([f]) + b"V120.E100\x00")
+                else:
+                    if f == dv3000.F_RATEP:
+                        self.ratep = data[5:17]
+                    out = dv3000.packet(0, bytes([f, 0]))
+            elif t == dv3000.TYPE_SPEECH:
+                out = dv3000.channel_packet(72, bytes(range(9)))
+            else:
+                out = dv3000.packet(dv3000.TYPE_SPEECH, bytes([0, 160]) + b"\x10\x00" * 160)
+            self.sock.sendto(out, addr)
+
+
+def test_dv3000_over_ambeserver():
+    srv = FakeAmbeServer()
+    srv.start()
+    dev = dv3000.connect_network("127.0.0.1", srv.port)
+    assert dev and dev.product == "AMBE3000R"
+    dev.set_profile("DMR")
+    assert srv.ratep == bytes.fromhex("0431 0754 2400 0000 0000 6F48")
+    assert dev.encode(np.zeros(160)) == bytes(range(9))
+    pcm = dev.decode(bytes(9))
+    assert len(pcm) == 160 and abs(pcm[0] - 0.125) < 1e-6
+
+
+def test_serial_resync():
+    buf = bytearray(b"\x00\xff" + dv3000.packet(0, b"\x39") + dv3000.channel_packet(72, bytes(9))[:5])
+    pk = dv3000.split_packets(buf)
+    assert pk == [dv3000.packet(0, b"\x39")] and len(buf) == 5
+
+
+# ---------------- DMR / Brandmeister ----------------
+def test_dmr_burst_ambe_layout():
+    f = [bytes([0xA0 + i] * 9) for i in range(3)]
+    b = [int.from_bytes(x, "big") for x in f]
+    sync = 0x755FD7DF75F7
+    bits = (b[0] << 192) | ((b[1] >> 36) << 156) | (sync << 108) | ((b[1] & ((1 << 36) - 1)) << 72) | b[2]
+    assert dmr_burst_ambe(bits.to_bytes(33, "big")) == f
+
+
+class FakeMaster(asyncio.DatagramProtocol):
+    def __init__(self, pw):
+        self.pw, self.ok, self.steps = pw, False, []
+
+    def connection_made(self, t):
+        self.t = t
+
+    def datagram_received(self, d, a):
+        if d.startswith(b"RPTL"):
+            self.steps.append("L"); self.t.sendto(b"RPTACK" + b"SALT", a)
+        elif d.startswith(b"RPTK"):
+            good = d[8:] == hashlib.sha256(b"SALT" + self.pw).digest()
+            self.steps.append("K"); self.t.sendto(b"RPTACK" if good else b"MSTNAK", a)
+        elif d.startswith(b"RPTC"):
+            self.steps.append(len(d)); self.t.sendto(b"RPTACK", a)
+
+
+def test_brandmeister_login():
+    async def go():
+        loop = asyncio.get_running_loop()
+        t, m = await loop.create_datagram_endpoint(lambda: FakeMaster(b"hotspotpw"), local_addr=("127.0.0.1", 0))
+        bm = Brandmeister("K5WH", 314123401, "hotspotpw", "127.0.0.1", t.get_extra_info("sockname")[1])
+        await bm.start()
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if bm.state == "connected":
+                break
+        await bm.stop(); t.close()
+        return bm.state, m.steps
+    state, steps = asyncio.run(go())
+    assert steps == ["L", "K", 302] and state == "disconnected"   # was connected, then closed
+    assert len(build_rptc("K5WH", 1, 0, 0, 1, 0, 0, "Houston")) == 302
+
+
+# ---------------- M17 reflector ----------------
+class FakeMrefd(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.got = []
+
+    def connection_made(self, t):
+        self.t = t
+
+    def datagram_received(self, d, a):
+        self.got.append(d)
+        if d.startswith(b"CONN"):
+            self.t.sendto(b"ACKN", a)
+            lsf = m17lib.make_lsf("W5ABC", "M17-M17 A")
+            body = b"M17 " + b"\x12\x34" + lsf.to_bytes()[:28] + b"\x80\x05" + bytes(16)
+            self.t.sendto(body + struct.pack(">H", m17lib.crc(body)), a)
+
+
+class Listener:
+    def __init__(self):
+        self.heard = []
+
+    def net_voice(self, src, dst, fn, payload):
+        self.heard.append((src, dst, fn))
+
+
+def test_m17_reflector():
+    async def go():
+        loop = asyncio.get_running_loop()
+        t, srv = await loop.create_datagram_endpoint(FakeMrefd, local_addr=("127.0.0.1", 0))
+        cli = M17Reflector("K5WH", "M17-M17", "A", "127.0.0.1", t.get_extra_info("sockname")[1])
+        cli.listener = Listener()
+        await cli.start()
+        await asyncio.sleep(0.1)
+        cli.send_voice(7, m17lib.make_lsf("K5WH", "M17-M17 A"), 3, bytes(range(16)))
+        await asyncio.sleep(0.1)
+        state = cli.state
+        await cli.stop(); t.close()
+        return state, cli.listener.heard, srv.got
+    state, heard, got = asyncio.run(go())
+    assert state == "linked M17-M17 A"
+    assert heard == [("W5ABC", "M17-M17 A", 0x8005)]
+    pkt = [g for g in got if g.startswith(b"M17 ")][0]
+    assert len(pkt) == 54 and m17lib.crc(pkt[:52]) == struct.unpack(">H", pkt[52:])[0]
+    assert got[0][:4] == b"CONN" and got[0][-1:] == b"A"
+
+
+# ---------------- end to end through a mock radio ----------------
+def test_waveform_m17_over_mock_radio(cfg):
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = M17Engine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        ids = radio.waveforms["FlexDV-M17"]
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.910000 in_use=1")
+        await asyncio.sleep(0.1)
+        radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
+        await asyncio.sleep(0.05)
+        t = np.arange(180) / 24000
+        n = 0
+        for i in range(int(1.2 * 24000 / 180)):         # 1.2 s of 600 Hz tone on the mic
+            radio.send_audio(ids["tx_stream_in_id"], 0.4 * np.sin(2 * np.pi * 600 * (t + n / 24000)), wf.udp_port)
+            n += 180
+            await asyncio.sleep(0.0075)
+        radio.status("interlock state=UNKEY_REQUESTED tx_client_handle=0x1A2B3C4D")
+        for _ in range(120):                                 # keep clocking packets to drain the tail
+            radio.send_audio(ids["tx_stream_in_id"], np.zeros(180), wf.udp_port)
+            await asyncio.sleep(0.0075)
+        radio.status("interlock state=READY tx_client_handle=0x1A2B3C4D")
+        await asyncio.sleep(0.1)
+        await wf.stop()
+        tx = np.concatenate(radio.received.get(ids["tx_stream_out_id"], [np.zeros(0)]))
+        return radio, tx, eng
+    radio, tx, eng = asyncio.run(go())
+    assert any("underlying_mode=DFM" in c for c in radio.commands)
+    assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
+    assert len(tx) > 24000 and np.max(np.abs(tx)) > 0.1
+
+    # Feed what the Flex would have transmitted into a second receiver
+    rx = M17Engine(WaveformContext(cfg))
+    for i in range(0, len(tx), 180):
+        rx.demodulate(tx[i:i + 180])
+    assert rx.status.last_heard == "K5WH" and rx.status.last_heard_dest == "@ALL"
+    assert len(rx.speaker) > 8000 * 3 * 0.8      # roughly a second of decoded audio at 24 kHz

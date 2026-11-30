@@ -1,0 +1,258 @@
+"""Waveform core: registers the digital modes with the radio and routes
+slice audio between the radio and the active mode engine."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+
+
+from . import __version__
+from .config import Config
+from .flex import vita
+from .flex.api import FlexApi
+
+log = logging.getLogger("flexdv.waveform")
+
+WAVEFORM_PREFIX = "FlexDV-"
+
+
+@dataclass
+class SliceState:
+    mode: str = ""
+    tx: bool = False
+    in_use: bool = True
+    client_handle: int = 0
+    rf_mhz: float = 0.0
+
+
+@dataclass
+class Registration:
+    engine: object
+    tx_in: int = 0
+    tx_out: int = 0
+    rx_in: int = 0
+    rx_out: int = 0
+
+
+@dataclass
+class WaveformContext:
+    config: Config
+    ambe: object = None          # ambe.manager.AmbeManager
+    net: object = None           # net.manager.NetworkManager
+    radio_callsign: str = ""
+    radio_grid: str = ""
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def callsign(self) -> str:
+        return (self.config.get("station", "callsign") or self.radio_callsign or "N0CALL").upper()
+
+
+class _VitaProtocol(asyncio.DatagramProtocol):
+    def __init__(self, owner: "Waveform"):
+        self.owner = owner
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        pkt = vita.parse(data)
+        if pkt is not None and pkt.is_waveform_in:
+            self.owner.on_audio(pkt)
+
+
+class Waveform:
+    def __init__(self, ctx: WaveformContext, engines: list, radio_ip: str,
+                 api_port: int = 4992, vita_port: int = vita.RADIO_VITA_PORT):
+        self.ctx = ctx
+        self.radio_ip = radio_ip
+        self.vita_port = vita_port
+        self.api = FlexApi(radio_ip, api_port)
+        self.engines = {e.short: e for e in engines}
+        self.regs: dict[str, Registration] = {}
+        self.stream_map: dict[int, tuple[Registration, str]] = {}
+        self.packetizers: dict[int, vita.AudioPacketizer] = {}
+        self.slices: dict[int, SliceState] = {}
+        self.active_slice: int | None = None
+        self.active_mode: str | None = None
+        self.transmitting = False
+        self._saved_rfpower: str | None = None
+        self._last_rfpower: str = ""
+        self._vita: _VitaProtocol | None = None
+        self.udp_port = 0
+        self.api.on_status(self._on_status)
+
+    # ---- startup / shutdown -------------------------------------------
+    async def start(self) -> None:
+        loop = asyncio.get_running_loop()
+        transport, proto = await loop.create_datagram_endpoint(
+            lambda: _VitaProtocol(self), local_addr=("0.0.0.0", 0),
+            remote_addr=(self.radio_ip, self.vita_port))
+        self._vita = proto
+        self.udp_port = transport.get_extra_info("sockname")[1]
+        await self.api.connect()
+        log.info("connected to radio %s (API %s, handle %08x)", self.radio_ip, self.api.version, self.api.handle or 0)
+        enabled = self.ctx.config.get("modes", default={})
+        for short, engine in self.engines.items():
+            if enabled.get(short, True):
+                await self._register(engine)
+        await self.api.command("sub slice all")
+        await self.api.command("sub radio all")
+        await self.api.command("sub gps all")
+        await self.api.command("sub tx all")
+
+    async def stop(self) -> None:
+        if self.active_slice is not None:
+            await self.api.command(f"slice set {self.active_slice} mode=FM")
+        await self._restore_rfpower()
+        # The radio has been seen to misbehave when a client removes several
+        # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
+        # remove the first registered one and let disconnect clean the rest.
+        if self.regs:
+            first = next(iter(self.regs))
+            await self.api.command(f"waveform remove {WAVEFORM_PREFIX}{first}")
+        await self.api.close()
+
+    async def _register(self, engine) -> None:
+        name = WAVEFORM_PREFIX + engine.short
+        await self.api.command(f"waveform remove {name}")
+        code, res = await self.api.command(
+            f"waveform create name={name} mode={engine.short} underlying_mode=DFM version={__version__}")
+        if code:
+            log.error("could not register %s: %08x %s", name, code, res)
+            return
+        from .flex.api import parse_kv
+        kv = parse_kv(res)
+        reg = Registration(engine,
+                           tx_in=int(kv.get("tx_stream_in_id", "0"), 0),
+                           tx_out=int(kv.get("tx_stream_out_id", "0"), 0),
+                           rx_in=int(kv.get("rx_stream_in_id", "0"), 0),
+                           rx_out=int(kv.get("rx_stream_out_id", "0"), 0))
+        self.regs[engine.short] = reg
+        self.stream_map[reg.rx_in] = (reg, "rx")
+        self.stream_map[reg.tx_in] = (reg, "tx")
+        for sid in (reg.rx_out, reg.tx_out):
+            self.packetizers[sid] = vita.AudioPacketizer(sid)
+        p = f"waveform set {name} "
+        lo, hi = engine.rx_filter
+        tlo, thi = engine.tx_filter
+        for cmd in ("tx=1", f"rx_filter low_cut={lo}", f"rx_filter high_cut={hi}", "rx_filter depth=8",
+                    f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=8",
+                    f"udpport={self.udp_port}"):
+            await self.api.command(p + cmd)
+        log.info("registered %s (%s) rx_in=%08x tx_in=%08x", name, engine.name, reg.rx_in, reg.tx_in)
+
+    # ---- realtime audio ---------------------------------------------
+    def on_audio(self, pkt: vita.VitaPacket) -> None:
+        entry = self.stream_map.get(pkt.stream_id)
+        if entry is None or self._vita is None or self._vita.transport is None:
+            return
+        reg, direction = entry
+        engine = reg.engine
+        if self.active_mode != engine.short:
+            return
+        samples = pkt.mono()
+        if direction == "rx":
+            out = engine.rx_packet(samples)
+            sid = reg.rx_out
+        else:
+            out = engine.tx_packet(samples)
+            out = out * (10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20))
+            sid = reg.tx_out
+        self._vita.transport.sendto(self.packetizers[sid].build(out))
+
+    # ---- status from the radio --------------------------------------
+    def _on_status(self, name: str, obj: str, kv: dict) -> None:
+        if name == "slice":
+            self._on_slice(int(obj), kv)
+        elif name == "interlock":
+            self._on_interlock(kv)
+        elif name == "radio" and "callsign" in kv:
+            self.ctx.radio_callsign = kv["callsign"]
+        elif name == "transmit" and "rfpower" in kv:
+            if self._saved_rfpower is None:
+                self._last_rfpower = kv["rfpower"]
+        elif name == "gps" and "grid" in kv:
+            self.ctx.radio_grid = kv["grid"]
+
+    def _on_slice(self, sid: int, kv: dict) -> None:
+        s = self.slices.setdefault(sid, SliceState())
+        if "client_handle" in kv:
+            s.client_handle = int(kv["client_handle"], 16)
+        if "tx" in kv:
+            s.tx = kv["tx"] == "1"
+        if "RF_frequency" in kv:
+            s.rf_mhz = float(kv["RF_frequency"])
+        if kv.get("in_use") == "0":
+            s.in_use = False
+            if sid == self.active_slice:
+                self._set_active(None, None)
+            return
+        if "mode" not in kv:
+            return
+        s.mode = kv["mode"]
+        if s.mode in self.regs:
+            if self.active_slice is not None and self.active_slice != sid:
+                # One digital slice at a time: move the older one back to FM.
+                old = self.active_slice
+                self.api.send_nowait(f"slice set {old} mode=FM")
+                self.api.send_nowait('message severity=warning "FlexDV: only one digital-voice slice at a time; '
+                                     f'slice {old} returned to FM."')
+            self._set_active(sid, s.mode)
+        elif sid == self.active_slice:
+            self._set_active(None, None)
+
+    def _set_active(self, sid: int | None, mode: str | None) -> None:
+        if self.active_mode and self.active_mode != mode:
+            self.engines[self.active_mode].deactivate()
+            asyncio.ensure_future(self._restore_rfpower())
+        self.active_slice, self.active_mode = sid, mode
+        if mode:
+            eng = self.engines[mode]
+            eng.activate()
+            log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
+            if eng.network_mode:
+                asyncio.ensure_future(self._hold_rfpower())
+            if self.ctx.net:
+                self.ctx.net.mode_selected(mode, eng)
+
+    def _on_interlock(self, kv: dict) -> None:
+        if self.active_mode is None or self.active_slice is None:
+            return
+        handle = kv.get("tx_client_handle")
+        slice_ = self.slices.get(self.active_slice)
+        if handle is None or slice_ is None or int(handle, 16) != slice_.client_handle or not slice_.tx:
+            return
+        eng = self.engines[self.active_mode]
+        state = kv.get("state")
+        if state == "PTT_REQUESTED" and kv.get("source") != "TUNE":
+            self.transmitting = True
+            eng.start_tx()
+        elif state == "UNKEY_REQUESTED":
+            eng.end_tx()
+        elif state == "READY":
+            self.transmitting = False
+            eng.rx_resumed()
+
+    # ---- network-only operation keeps the transmitter quiet ----------
+    async def _hold_rfpower(self) -> None:
+        if self._saved_rfpower is None:
+            self._saved_rfpower = self._last_rfpower
+            await self.api.command("transmit set rfpower=0")
+
+    async def _restore_rfpower(self) -> None:
+        if self._saved_rfpower is not None:
+            if self._saved_rfpower:
+                await self.api.command(f"transmit set rfpower={self._saved_rfpower}")
+            self._saved_rfpower = None
+
+    def describe(self) -> dict:
+        s = self.slices.get(self.active_slice) if self.active_slice is not None else None
+        return {"radio": self.radio_ip, "api_version": self.api.version,
+                "connected": self.api.connected.is_set(),
+                "registered": list(self.regs), "active_slice": self.active_slice,
+                "active_mode": self.active_mode, "transmitting": self.transmitting,
+                "frequency_mhz": s.rf_mhz if s else None,
+                "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}

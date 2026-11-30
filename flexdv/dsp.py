@@ -1,0 +1,134 @@
+"""Small DSP helpers shared by all modes (numpy only)."""
+from __future__ import annotations
+
+import threading
+from collections import deque
+
+import numpy as np
+
+
+def rrc_taps(alpha: float, sps: int, span: int) -> np.ndarray:
+    """Root-raised-cosine filter, unit energy, span in symbols."""
+    n = np.arange(-span * sps // 2, span * sps // 2 + 1) / sps
+    taps = np.zeros_like(n, dtype=np.float64)
+    for i, t in enumerate(n):
+        if abs(t) < 1e-9:
+            taps[i] = 1 - alpha + 4 * alpha / np.pi
+        elif abs(abs(t) - 1 / (4 * alpha)) < 1e-9:
+            taps[i] = (alpha / np.sqrt(2)) * ((1 + 2 / np.pi) * np.sin(np.pi / (4 * alpha))
+                                              + (1 - 2 / np.pi) * np.cos(np.pi / (4 * alpha)))
+        else:
+            taps[i] = (np.sin(np.pi * t * (1 - alpha)) + 4 * alpha * t * np.cos(np.pi * t * (1 + alpha))) \
+                      / (np.pi * t * (1 - (4 * alpha * t) ** 2))
+    return (taps / np.sqrt(np.sum(taps ** 2))).astype(np.float32)
+
+
+def gaussian_taps(bt: float, sps: int, span: int) -> np.ndarray:
+    """Gaussian pulse-shaping filter for GMSK (D-Star BT=0.5)."""
+    t = np.arange(-span * sps // 2, span * sps // 2 + 1) / sps
+    sigma = np.sqrt(np.log(2)) / (2 * np.pi * bt)
+    h = np.exp(-t ** 2 / (2 * sigma ** 2))
+    return (h / h.sum()).astype(np.float32)
+
+
+class StreamingFIR:
+    def __init__(self, taps: np.ndarray):
+        self.taps = np.asarray(taps, dtype=np.float32)
+        self.state = np.zeros(len(self.taps) - 1, dtype=np.float32)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        buf = np.concatenate([self.state, np.asarray(x, dtype=np.float32)])
+        y = np.convolve(buf, self.taps, mode="valid")
+        self.state = buf[len(buf) - len(self.state):] if len(self.state) else self.state
+        return y.astype(np.float32)
+
+
+_LP8K = None
+
+
+def _lp_taps() -> np.ndarray:
+    global _LP8K
+    if _LP8K is None:
+        n = np.arange(-48, 49)
+        fc = 3600 / 24000          # 3.6 kHz cutoff for 8 kHz voice
+        h = 2 * fc * np.sinc(2 * fc * n) * np.hamming(len(n))
+        _LP8K = (h / h.sum()).astype(np.float32)
+    return _LP8K
+
+
+class Decim3:
+    """24 kHz -> 8 kHz."""
+
+    def __init__(self):
+        self.fir = StreamingFIR(_lp_taps())
+        self.phase = 0
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        y = self.fir(x)
+        out = y[self.phase::3]
+        self.phase = (self.phase - len(y)) % 3
+        return out
+
+
+class Interp3:
+    """8 kHz -> 24 kHz."""
+
+    def __init__(self):
+        self.fir = StreamingFIR(_lp_taps() * 3)
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        up = np.zeros(len(x) * 3, dtype=np.float32)
+        up[::3] = x
+        return self.fir(up)
+
+
+class SampleFifo:
+    """Thread-safe float FIFO used between the realtime UDP side and mode threads."""
+
+    def __init__(self, max_samples: int = 24000 * 4):
+        self._chunks: deque[np.ndarray] = deque()
+        self._count = 0
+        self._max = max_samples
+        self._lock = threading.Lock()
+
+    def write(self, x: np.ndarray) -> None:
+        if not len(x):
+            return
+        with self._lock:
+            self._chunks.append(np.asarray(x, dtype=np.float32))
+            self._count += len(x)
+            while self._count > self._max:
+                self._count -= len(self._chunks.popleft())
+
+    def read(self, n: int, pad: bool = True) -> np.ndarray:
+        with self._lock:
+            out = np.zeros(n, dtype=np.float32) if pad else None
+            got = 0
+            parts = []
+            while got < n and self._chunks:
+                c = self._chunks[0]
+                take = min(n - got, len(c))
+                parts.append(c[:take])
+                if take == len(c):
+                    self._chunks.popleft()
+                else:
+                    self._chunks[0] = c[take:]
+                got += take
+            self._count -= got
+        data = np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+        if pad:
+            out[:len(data)] = data
+            return out
+        return data
+
+    def __len__(self) -> int:
+        return self._count
+
+    def clear(self) -> None:
+        with self._lock:
+            self._chunks.clear()
+            self._count = 0
+
+
+def db_to_gain(db: float) -> float:
+    return float(10 ** (db / 20))

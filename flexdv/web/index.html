@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlexDV - Digital Voice Waveform</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #172029; --panel2: #1e2a35; --line: #2c3b49;
+    --text: #e6edf3; --muted: #8b9bab; --accent: #f5a623; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .3px; }
+  header h1 span { color: var(--accent); }
+  .pill { font: 600 12px/1 ui-monospace, Menlo, Consolas, monospace; padding: 5px 9px; border-radius: 99px;
+          background: var(--panel2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.on { color: var(--ok); border-color: #2a5a35; }
+  .pill.tx { color: #fff; background: var(--bad); border-color: var(--bad); }
+  .pill.warn { color: var(--warn); border-color: #5a4a1a; }
+  .spacer { flex: 1; }
+  nav { display: flex; gap: 2px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+        overflow-x: auto; }
+  nav button { background: none; border: 0; color: var(--muted); padding: 11px 14px; font: inherit; cursor: pointer;
+               border-bottom: 2px solid transparent; white-space: nowrap; }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); }
+  main { max-width: 980px; margin: 0 auto; padding: 20px; }
+  section { display: none; } section.active { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 16px 18px; margin-bottom: 16px; }
+  .card h2 { margin: 0 0 4px; font-size: 15px; }
+  .card p.hint { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px 16px; }
+  label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
+  input, select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+                  padding: 8px 10px; font: 14px ui-monospace, Menlo, Consolas, monospace; width: 100%; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 14px; }
+  .seg button { background: var(--bg); color: var(--muted); border: 0; padding: 8px 14px; font: inherit; cursor: pointer; }
+  .seg button.active { background: var(--accent); color: #111; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 4px 6px; }
+  td { padding: 3px 6px; } td input { padding: 6px 8px; }
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+         padding: 7px 12px; font: inherit; cursor: pointer; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+  .btn.small { padding: 4px 9px; font-size: 13px; }
+  .btn.danger { color: var(--bad); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .quick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .quick button { font: 13px ui-monospace, Menlo, monospace; }
+  .quick button.sel { border-color: var(--accent); color: var(--accent); }
+  .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 14px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .mode { background: var(--panel2); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+  .mode.active { border-color: var(--accent); }
+  .mode b { font-size: 16px; } .mode .s { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .caps { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
+  .cap { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: var(--bg); color: var(--muted); }
+  .cap.y { color: var(--ok); }
+  footer { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
+           padding: 10px 20px; display: flex; gap: 12px; align-items: center; }
+  #msg { font-size: 13px; color: var(--muted); } #msg.err { color: var(--bad); } #msg.ok { color: var(--ok); }
+  .pw { display: flex; gap: 6px; } .pw input { flex: 1; }
+  @media (max-width: 600px) { .kv { grid-template-columns: 110px 1fr; } main { padding: 12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Flex<span>DV</span></h1>
+  <span class="pill" id="p-radio">radio: -</span>
+  <span class="pill" id="p-mode">mode: -</span>
+  <span class="pill" id="p-ambe">AMBE: -</span>
+  <span class="pill" id="p-net">net: -</span>
+  <span class="spacer"></span>
+  <span class="pill" id="p-tx">RX</span>
+</header>
+<nav id="tabs"></nav>
+<main>
+
+<section id="status">
+  <div class="card">
+    <h2>Station status</h2>
+    <p class="hint">Pick a digital mode on any slice in SmartSDR. Only one slice can run a digital mode at a time.</p>
+    <div class="kv" id="st-kv"></div>
+  </div>
+  <div class="card">
+    <h2>Modes</h2>
+    <p class="hint">Green means that part works in this build. The other parts are listed under Phase 2 in the README.</p>
+    <div class="modes" id="st-modes"></div>
+  </div>
+</section>
+
+<section id="station">
+  <div class="card">
+    <h2>Station</h2>
+    <p class="hint">Leave the callsign blank to use the callsign set in SmartSDR.</p>
+    <div class="grid">
+      <label>Callsign<input data-k="station.callsign" maxlength="9" placeholder="from SmartSDR"></label>
+      <label>DMR ID (RadioID.net)<input data-k="station.dmr_id" type="number"></label>
+      <label>Hotspot SSID (0-99)<input data-k="station.dmr_ssid" type="number" min="0" max="99"></label>
+      <label>Location<input data-k="station.location" maxlength="20"></label>
+      <label>Latitude<input data-k="station.latitude" type="number" step="0.0001"></label>
+      <label>Longitude<input data-k="station.longitude" type="number" step="0.0001"></label>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Modes shown in SmartSDR</h2>
+    <p class="hint">These take effect when the waveform restarts.</p>
+    <div class="row" id="mode-enable"></div>
+  </div>
+</section>
+
+<section id="dmr">
+  <div class="card">
+    <h2>DMR</h2>
+    <div class="seg" data-op="dmr"></div>
+    <div data-show="dmr:rf">
+      <p class="hint">Through the Q5 transverter to a DMR repeater or hotspot. The talkgroup goes in each transmission.</p>
+      <div class="grid">
+        <label>Talkgroup / ID<input data-k="dmr.rf.talkgroup" type="number"></label>
+        <label>Call type<select data-k="dmr.rf.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
+        <label>Timeslot<select data-k="dmr.rf.timeslot"><option value="1">1</option><option value="2">2</option></select></label>
+        <label>Color code<input data-k="dmr.rf.color_code" type="number" min="0" max="15"></label>
+        <label>Repeater offset (kHz)<input data-k="dmr.rf.repeater_offset_khz" type="number" step="5"></label>
+      </div>
+      <div class="quick" id="dmr-quick"></div>
+    </div>
+    <div data-show="dmr:network">
+      <p class="hint">The Flex logs in to Brandmeister as a hotspot. Use your Hotspot Security password from BrandMeister SelfCare, not your login password. The transmitter is held at 0 W while you talk to the network.</p>
+      <div class="grid">
+        <label>Brandmeister master<select data-k="dmr.network.master" id="bm-masters"></select></label>
+        <label>Port<input data-k="dmr.network.port" type="number"></label>
+        <label>Hotspot security password
+          <span class="pw"><input id="bm-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" id="bm-pw-show">show</button></span>
+          <small id="bm-pw-state"></small></label>
+        <label>Talkgroup to talk on<input data-k="dmr.rf.talkgroup" type="number"></label>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Talkgroup quick picks</h2>
+    <table><thead><tr><th>TG</th><th>Name</th><th></th></tr></thead><tbody id="tg-rows"></tbody></table>
+    <button class="btn small" id="tg-add" type="button">+ add talkgroup</button>
+  </div>
+  <div class="card">
+    <h2>Brandmeister masters</h2>
+    <p class="hint">Host names offered in the master list above.</p>
+    <table><tbody id="bm-rows"></tbody></table>
+    <button class="btn small" id="bm-add" type="button">+ add master</button>
+  </div>
+</section>
+
+<section id="dstar">
+  <div class="card">
+    <h2>D-STAR</h2>
+    <div class="seg" data-op="dstar"></div>
+    <div data-show="dstar:rf">
+      <p class="hint">Through the transverter to a D-STAR repeater or hotspot. To link a reflector, set URCALL to something like <span class="mono">REF030CL</span>, key up once, then return to <span class="mono">CQCQCQ</span>. <span class="mono">       U</span> unlinks.</p>
+      <div class="grid">
+        <label>RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
+        <label>RPT2 (gateway)<input data-k="dstar.rf.rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
+        <label>URCALL<input data-k="dstar.rf.urcall" maxlength="8"></label>
+        <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
+        <label>Slow-data message<input data-k="dstar.rf.message" maxlength="20"></label>
+        <label>Repeater offset (kHz)<input data-k="dstar.rf.repeater_offset_khz" type="number" step="5"></label>
+      </div>
+      <div class="quick" id="dstar-urcall"></div>
+    </div>
+    <div data-show="dstar:network">
+      <p class="hint">Direct link from the Flex. XRF and XLX reflectors (DExtra) work in this build. REF (DPlus) and DCS are on the roadmap.</p>
+      <div class="grid">
+        <label>Reflector<select data-k="dstar.network.reflector" data-list="dstar.reflectors"></select></label>
+        <label>Module<select data-k="dstar.network.module" data-letters></select></label>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>D-STAR reflectors</h2>
+    <table><thead><tr><th>Name</th><th>Module</th><th>Host / IP</th><th>Port</th><th>Protocol</th><th></th></tr></thead><tbody id="dstar-rows"></tbody></table>
+    <button class="btn small" data-add="dstar" type="button">+ add reflector</button>
+  </div>
+</section>
+
+<section id="ysf">
+  <div class="card">
+    <h2>System Fusion (YSF)</h2>
+    <div class="seg" data-op="ysf"></div>
+    <div data-show="ysf:rf">
+      <p class="hint">Through the transverter to a Fusion repeater or hotspot. Many hotspots pick the room by DG-ID.</p>
+      <div class="grid">
+        <label>DG-ID transmit<input data-k="ysf.rf.dg_id_tx" type="number" min="0" max="99"></label>
+        <label>DG-ID receive<input data-k="ysf.rf.dg_id_rx" type="number" min="0" max="99"></label>
+        <label>Repeater offset (kHz)<input data-k="ysf.rf.repeater_offset_khz" type="number" step="5"></label>
+      </div>
+    </div>
+    <div data-show="ysf:network">
+      <div class="grid"><label>Reflector / room<select data-k="ysf.network.reflector" data-list="ysf.reflectors"></select></label></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>YSF reflectors</h2>
+    <table><thead><tr><th>Name</th><th>Host / IP</th><th>Port</th><th></th></tr></thead><tbody id="ysf-rows"></tbody></table>
+    <button class="btn small" data-add="ysf" type="button">+ add reflector</button>
+  </div>
+</section>
+
+<section id="nxdn">
+  <div class="card">
+    <h2>NXDN</h2>
+    <div class="seg" data-op="nxdn"></div>
+    <div data-show="nxdn:rf">
+      <div class="grid">
+        <label>RAN<input data-k="nxdn.rf.ran" type="number" min="0" max="63"></label>
+        <label>Talkgroup<input data-k="nxdn.rf.talkgroup" type="number"></label>
+        <label>Repeater offset (kHz)<input data-k="nxdn.rf.repeater_offset_khz" type="number" step="5"></label>
+      </div>
+    </div>
+    <div data-show="nxdn:network">
+      <div class="grid"><label>Reflector<select data-k="nxdn.network.reflector" data-list="nxdn.reflectors"></select></label></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>NXDN reflectors</h2>
+    <table><thead><tr><th>Name</th><th>TG</th><th>Host / IP</th><th>Port</th><th></th></tr></thead><tbody id="nxdn-rows"></tbody></table>
+    <button class="btn small" data-add="nxdn" type="button">+ add reflector</button>
+  </div>
+</section>
+
+<section id="m17">
+  <div class="card">
+    <h2>M17</h2>
+    <div class="seg" data-op="m17"></div>
+    <div data-show="m17:rf">
+      <p class="hint">Through the transverter. Use <span class="mono">@ALL</span> for a general call, or a callsign. Some repeaters and hotspots take a reflector in the destination, like <span class="mono">M17-M17 A</span>. M17 doesn't need the AMBE stick.</p>
+      <div class="grid">
+        <label>Destination<input data-k="m17.rf.destination" maxlength="9"></label>
+        <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
+        <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
+      </div>
+    </div>
+    <div data-show="m17:network">
+      <div class="grid">
+        <label>Reflector<select data-k="m17.network.reflector" data-list="m17.reflectors"></select></label>
+        <label>Module<select data-k="m17.network.module" data-letters></select></label>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>M17 reflectors</h2>
+    <table><thead><tr><th>Name</th><th>Module</th><th>Host / IP</th><th>Port</th><th></th></tr></thead><tbody id="m17-rows"></tbody></table>
+    <button class="btn small" data-add="m17" type="button">+ add reflector</button>
+  </div>
+</section>
+
+<section id="ambe">
+  <div class="card">
+    <h2>AMBE vocoder (DVSI stick)</h2>
+    <p class="hint">Needed for DMR, D-STAR, Fusion and NXDN. Auto looks for a stick in the radio's USB port first, then for AMBEserver on your PC or Pi.</p>
+    <div class="grid">
+      <label>Location<select data-k="ambe.mode"><option value="auto">Auto</option><option value="usb">USB (radio)</option><option value="network">Network (AMBEserver)</option></select></label>
+      <label>Serial port<input data-k="ambe.serial_port" placeholder="auto-scan"></label>
+      <label>Baud (0 = auto)<input data-k="ambe.baud" type="number"></label>
+      <label>AMBEserver host<input data-k="ambe.server_host" placeholder="192.168.1.50"></label>
+      <label>AMBEserver port<input data-k="ambe.server_port" type="number"></label>
+    </div>
+    <div class="row" style="margin-top:12px"><button class="btn" id="ambe-scan" type="button">Search for stick now</button><span id="ambe-state" class="mono"></span></div>
+  </div>
+  <div class="card">
+    <h2>Radio audio</h2>
+    <p class="hint">Set TX level for the right deviation (about 2.4 kHz peak on M17). Use invert if other stations can't decode you, or you can't decode them.</p>
+    <div class="grid">
+      <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
+      <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
+      <label>TX level (dB)<input data-k="radio.tx_level_db" type="number" step="0.5"></label>
+      <label>Invert RX<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
+      <label>Invert TX<select data-k="radio.tx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
+    </div>
+  </div>
+</section>
+
+</main>
+<footer>
+  <button class="btn primary" id="save" type="button">Save</button>
+  <span id="msg"></span>
+</footer>
+
+<script>
+const TABS = [["status","Status"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
+              ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"]];
+const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", M17:"m17"};
+let cfg = null, dirty = false;
+
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const get = (o, path) => path.split(".").reduce((a, k) => a == null ? a : a[k], o);
+function set(o, path, v) { const ks = path.split("."); let n = o;
+  ks.slice(0, -1).forEach(k => n = n[k] ??= {}); n[ks.at(-1)] = v; }
+function el(tag, attrs = {}, ...kids) { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "on" ? Object.entries(v).forEach(([ev, f]) => e.addEventListener(ev, f))
+    : k === "text" ? e.textContent = v : e.setAttribute(k, v);
+  kids.forEach(c => e.append(c)); return e; }
+function touch() { dirty = true; msg("Unsaved changes", ""); }
+function msg(t, cls) { const m = $("#msg"); m.textContent = t; m.className = cls || ""; }
+
+// tabs
+TABS.forEach(([id, name], i) => $("#tabs").append(el("button", {text: name, "data-tab": id, on: {click: () => show(id)}})));
+function show(id) { $$("nav button").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+  $$("section").forEach(s => s.classList.toggle("active", s.id === id)); location.hash = id; }
+show(location.hash.slice(1) || "status");
+
+// segmented RF / Network control
+$$(".seg[data-op]").forEach(seg => {
+  const m = seg.dataset.op;
+  [["rf","RF (transverter)"],["network","Network (direct)"]].forEach(([v, t]) =>
+    seg.append(el("button", {type: "button", text: t, "data-v": v, on: {click: () => { cfg[m].operation = v; touch(); render(); }}})));
+});
+
+function bindInputs() {
+  $$("[data-k]").forEach(inp => {
+    const k = inp.dataset.k;
+    if (inp.dataset.list) {           // reflector picker from a table
+      inp.innerHTML = ""; (get(cfg, inp.dataset.list) || []).forEach(r => inp.append(el("option", {value: r.name, text: r.name})));
+    }
+    if (inp.hasAttribute("data-letters") && !inp.options.length)
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach(c => inp.append(el("option", {value: c, text: c})));
+    if (inp.id === "bm-masters") { inp.innerHTML = "";
+      (cfg.dmr.network.masters || []).forEach(h => inp.append(el("option", {value: h, text: h}))); }
+    const v = get(cfg, k); inp.value = v === undefined ? "" : String(v);
+    inp.onchange = () => { let val = inp.value;
+      if (inp.type === "number") val = val === "" ? 0 : Number(val);
+      if (val === "true" || val === "false") val = val === "true";
+      if (k === "dmr.rf.timeslot") val = Number(val);
+      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup")) render(); };
+  });
+}
+
+function tableRows(tbodyId, list, cols, onChange) {
+  const tb = $("#" + tbodyId); tb.innerHTML = "";
+  list.forEach((row, i) => {
+    const tr = el("tr");
+    cols.forEach(([key, type, opts]) => {
+      let input;
+      if (opts) { input = el("select"); opts.forEach(o => input.append(el("option", {value: o, text: o}))); }
+      else input = el("input", {type: type || "text"});
+      input.value = key ? (row[key] ?? "") : row;
+      input.onchange = () => { const v = (type === "number") ? Number(input.value) : input.value;
+        if (key) row[key] = v; else list[i] = v; touch(); onChange && onChange(); };
+      tr.append(el("td", {}, input));
+    });
+    tr.append(el("td", {}, el("button", {class: "btn small danger", type: "button", text: "remove",
+      on: {click: () => { list.splice(i, 1); touch(); render(); }}})));
+    tb.append(tr);
+  });
+}
+
+function render() {
+  $$(".seg[data-op]").forEach(seg => $$(`.seg[data-op="${seg.dataset.op}"] button`)
+    .forEach(b => b.classList.toggle("active", cfg[seg.dataset.op].operation === b.dataset.v)));
+  $$("[data-show]").forEach(d => { const [m, op] = d.dataset.show.split(":"); d.style.display = cfg[m].operation === op ? "" : "none"; });
+  tableRows("tg-rows", cfg.dmr.talkgroups, [["id","number"],["name"]], render);
+  tableRows("bm-rows", cfg.dmr.network.masters, [[null]], render);
+  tableRows("dstar-rows", cfg.dstar.reflectors, [["name"],["module"],["host"],["port","number"],["protocol",null,["dextra","dplus","dcs"]]], render);
+  tableRows("ysf-rows", cfg.ysf.reflectors, [["name"],["host"],["port","number"]], render);
+  tableRows("nxdn-rows", cfg.nxdn.reflectors, [["name"],["tg","number"],["host"],["port","number"]], render);
+  tableRows("m17-rows", cfg.m17.reflectors, [["name"],["module"],["host"],["port","number"]], render);
+  const q = $("#dmr-quick"); q.innerHTML = "";
+  cfg.dmr.talkgroups.forEach(t => q.append(el("button", {type: "button", class: "btn small" + (t.id == cfg.dmr.rf.talkgroup ? " sel" : ""),
+    text: `${t.id} ${t.name}`, on: {click: () => { cfg.dmr.rf.talkgroup = t.id; cfg.dmr.rf.call_type = t.name.toLowerCase().includes("private") ? "private" : "group"; touch(); render(); }}})));
+  const u = $("#dstar-urcall"); u.innerHTML = "";
+  const urs = ["CQCQCQ", "       U", "       I", "       E"].concat(cfg.dstar.reflectors.map(r => (r.name + r.module).padEnd(7) + "L"));
+  urs.forEach(x => u.append(el("button", {type: "button", class: "btn small" + (x === cfg.dstar.rf.urcall ? " sel" : ""),
+    text: x.trim() || x, title: JSON.stringify(x), on: {click: () => { cfg.dstar.rf.urcall = x; touch(); render(); }}})));
+  const me = $("#mode-enable"); me.innerHTML = "";
+  Object.keys(cfg.modes).forEach(m => { const cb = el("input", {type: "checkbox"}); cb.checked = cfg.modes[m]; cb.style.width = "auto";
+    cb.onchange = () => { cfg.modes[m] = cb.checked; touch(); };
+    me.append(el("label", {style: "flex-direction:row;align-items:center;gap:6px;color:var(--text)"}, cb, m)); });
+  $("#bm-pw-state").textContent = cfg.dmr.network.password_set ? "A password is saved. Leave blank to keep it." : "No password saved yet.";
+  bindInputs();
+}
+
+$("#tg-add").onclick = () => { cfg.dmr.talkgroups.push({id: 0, name: ""}); touch(); render(); };
+$("#bm-add").onclick = () => { cfg.dmr.network.masters.push(""); touch(); render(); };
+$$("[data-add]").forEach(b => b.onclick = () => { const m = b.dataset.add;
+  const blank = {dstar: {name: "", module: "A", host: "", port: 30001, protocol: "dextra"}, ysf: {name: "", host: "", port: 42000},
+                 nxdn: {name: "", tg: 0, host: "", port: 41400}, m17: {name: "", module: "A", host: "", port: 17000}}[m];
+  cfg[m].reflectors.push(blank); touch(); render(); });
+$("#bm-pw-show").onclick = () => { const p = $("#bm-pw"); p.type = p.type === "password" ? "text" : "password"; };
+$("#bm-pw").oninput = touch;
+
+$("#save").onclick = async () => {
+  const body = structuredClone(cfg);
+  body.dmr.network.password = $("#bm-pw").value;   // blank keeps the stored one
+  delete body.dmr.network.password_set;
+  const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json();
+  if (!r.ok) return msg((j.errors || ["Save failed"]).join(" "), "err");
+  cfg = j.config; dirty = false; $("#bm-pw").value = ""; render(); msg("Saved. Network link refreshed.", "ok");
+};
+
+$("#ambe-scan").onclick = async () => { $("#ambe-state").textContent = "searching...";
+  const r = await (await fetch("/api/ambe/rescan", {method: "POST"})).json();
+  $("#ambe-state").textContent = r.found ? `${r.product} ${r.version} on ${r.where}` : "not found"; };
+
+function ago(t) { if (!t) return "-"; const s = Math.round(Date.now() / 1000 - t);
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : new Date(t * 1000).toLocaleTimeString(); }
+
+async function poll() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    const w = s.waveform || {};
+    const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
+    $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` : "none");
+    $("#p-mode").className = "pill" + (w.active_mode ? " on" : "");
+    const pa = $("#p-ambe"); pa.textContent = s.ambe.found ? "AMBE: " + s.ambe.where : "AMBE: none"; pa.className = "pill" + (s.ambe.found ? " on" : " warn");
+    const pn = $("#p-net"); pn.textContent = "net: " + (s.network.mode ? `${s.network.mode} ${s.network.state}` : "idle");
+    pn.className = "pill" + (String(s.network.state).startsWith("linked") || s.network.state === "connected" ? " on" : "");
+    const pt = $("#p-tx"); pt.textContent = w.transmitting ? "TX" : "RX"; pt.className = "pill" + (w.transmitting ? " tx" : "");
+    const act = (s.modes || []).find(m => m.mode === w.active_mode) || {};
+    const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"],
+                ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
+                ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
+                ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
+    $("#st-kv").innerHTML = ""; kv.forEach(([k, v]) => $("#st-kv").append(el("div", {text: k}), el("div", {class: "mono", text: v ?? "-"})));
+    const box = $("#st-modes"); box.innerHTML = "";
+    (s.modes || []).forEach(m => { const c = el("div", {class: "caps"});
+      [["rf_tx","RF TX"],["rf_rx","RF RX"],["net_tx","Net TX"],["net_rx","Net RX"]].forEach(([k, t]) => c.append(el("span", {class: "cap" + (m.implemented[k] ? " y" : ""), text: t})));
+      box.append(el("div", {class: "mode" + (m.mode === w.active_mode ? " active" : "")}, el("b", {text: m.mode}),
+        el("div", {class: "s", text: `${m.operation} · ${m.state}${m.last_heard ? " · " + m.last_heard : ""}`}), c)); });
+  } catch (e) { $("#p-radio").textContent = "page offline"; }
+  setTimeout(poll, 2000);
+}
+
+(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); })();
+window.onbeforeunload = () => dirty ? "Unsaved changes" : undefined;
+</script>
+</body>
+</html>

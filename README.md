@@ -1,0 +1,117 @@
+# FlexDV: multi-mode digital voice waveform for FlexRadio
+
+FlexDV adds **DMR, D-STAR, System Fusion (YSF), NXDN and M17** as SmartSDR modes on
+FLEX-8000 and Aurora radios. It's built for VHF/UHF through transverters such as the
+Q5 Signal units. You talk on the Flex's own mic and listen on its own speaker. There
+is no PC sound card or DAX in the path.
+
+Each mode works one of two ways, chosen on the configuration page:
+
+| Operation | What happens |
+|---|---|
+| **RF (transverter)** | The Flex works as a digital radio. Voice goes through the Q5 transverter to repeaters and hotspots. The talkgroup, URCALL, DG-ID or M17 destination you pick goes in every transmission. |
+| **Network (direct)** | The Flex logs into Brandmeister or a reflector over the internet. RF power is held at 0 W while you talk. |
+
+A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
+- DMR talkgroups, Brandmeister master, and hotspot security password
+- D-STAR repeater, URCALL, reflectors, and modules
+- YSF and NXDN reflectors
+- M17 reflectors and modules
+- AMBE stick location, levels, and polarity
+
+## Status of this build (v0.1.0)
+
+| Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
+|---|---|---|---|---|---|
+| **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
+| DMR | Phase 2 | Phase 2 | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
+| D-STAR | Phase 2 | Phase 2 | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
+| YSF | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
+| NXDN | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
+
+These parts are built and covered by tests:
+- the radio side: waveform registration, slice and PTT tracking, and VITA-49 audio
+- the DVSI driver, with the stick on the radio's USB or on AMBEserver
+- the Brandmeister hotspot login
+- the M17 reflector client
+- the config page
+
+M17 passes an end-to-end test against a simulated radio. Mic audio is turned into
+M17 RF baseband, then a second receiver decodes it back to the callsign and voice.
+
+## Install on a FLEX-8000 / Aurora
+
+1. Download `flexdv-waveform-<version>.tar.gz` from Releases. **Don't unzip it.**
+2. In SmartSDR, open **Tools → Waveforms → Docker → Install** and choose the file.
+3. M17, DMR, DSTR, YSF and NXDN appear as slice modes.
+4. Open `http://<radio-ip>:8017/` and fill in your callsign, DMR ID and reflectors.
+5. Plug the DVSI stick into the radio's USB port. Or run AMBEserver on a PC/Pi and
+   enter its address on the **AMBE & Radio** tab.
+
+Transverter: set up the Q5 as an XVTR in SmartSDR as usual. FlexDV sees the real
+VHF/UHF frequency.
+
+### Run on a Pi or PC instead (FLEX-6000, or testing)
+
+```
+docker load < flexdv-waveform-<version>.tar.gz     # or build: docker build -t flexdv-waveform .
+SSDR_RADIO_ADDRESS=192.168.1.20 scripts/run-on-pi.sh
+```
+
+## Things to confirm on a real radio
+
+These can't be proven without hardware or FlexRadio's input:
+
+1. **`underlying_mode=DFM`**. The FlexRadio ThumbDV D-STAR waveform used this flat
+   FM-discriminator mode, and the modems depend on it. Confirm that 8000/Aurora
+   firmware still offers it. If not, the fallback is to run over DIGU and FM-demodulate in software.
+2. **USB passthrough into the waveform container.** Can the container see `/dev/ttyUSB*`
+   when the stick is in the radio? It worked for the old 6000-series waveform. Until
+   FlexRadio confirms it for Docker waveforms, use AMBEserver on the LAN. Auto mode
+   falls back to it by itself.
+3. **Container networking and storage.** Port 8017 must be reachable on the radio's IP,
+   and `/data` must survive a reboot. If `/data` isn't writable, settings fall back to the home folder.
+4. **Several waveforms from one client.** The FreeDV developers saw the radio
+   misbehave when one client removed several waveforms. FlexDV registers five, and
+   on shutdown removes only the first, like freedv-flex does.
+5. **Deviation and polarity.** Set the TX level for about 2.4 kHz peak deviation on
+   M17, using a service monitor or another M17 radio. Use the invert switches if
+   stations can't decode you, or you can't decode them.
+
+## Phase 2: the AMBE-mode air interfaces
+
+These slot into `flexdv/modes/ambe_modes.py`. Each fills in `send_ambe()` (frame and
+modulate) and `demodulate()`. The modem pieces in `modes/fsk4.py` already handle
+sync search, gain and offset tracking, and pulse shaping at a whole number of samples per symbol.
+
+- **D-STAR**: GMSK 4800 (BT 0.5), header with convolutional FEC, interleaving and
+  scrambling, 9-byte AMBE + 3-byte slow-data frames. The source to port is FlexRadio's
+  GPL ThumbDV waveform in `n5ac/smartsdr-dsp` (branch `thumbDV_support`).
+- **DMR**: TDMA bursts on the chosen timeslot and color code, voice LC header with
+  BPTC(196,96) and RS(12,9), embedded LC, and EMB QR(16,7). The same frame builder
+  covers Brandmeister network TX.
+- **YSF**: C4FM V/D mode 2, with FICH Golay plus convolutional coding, and DG-ID.
+- **NXDN**: 4800 bps / 6.25 kHz, LICH, SACCH and the voice framing.
+- **D-STAR REF (DPlus) and DCS** network protocols.
+
+The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
+
+## Layout
+
+```
+flexdv/flex/      SmartSDR TCP API + VITA-49 audio
+flexdv/waveform.py  mode registration, slice/PTT tracking, audio routing
+flexdv/modes/     M17 (libm17 + Codec2), AMBE modes, 4FSK modem
+flexdv/ambe/      DVSI AMBE-3000 driver (USB serial or AMBEserver UDP)
+flexdv/net/       Brandmeister, M17, DExtra, YSF, NXDN network clients
+flexdv/web/       configuration page + JSON API
+tests/            mock radio, fake AMBEserver/master/reflector, M17 loopback
+```
+
+## License
+
+GPL-2.0-or-later. Links the M17 reference library (libm17, GPL-2.0-or-later) and
+libcodec2 (LGPL-2.1). The radio-side protocol follows FlexRadio's published waveform
+examples and the FreeDV FlexRadio integration.
+
+73 de K5WH. Support on the 24/7 Zoom channel: http://www.k5wh.net/zoom

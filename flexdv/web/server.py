@@ -1,0 +1,81 @@
+"""Tiny asyncio HTTP server for the configuration page (no extra packages).
+
+GET  /               the page
+GET  /api/config     configuration (hotspot password never sent back)
+POST /api/config     save changes, re-link the network
+GET  /api/status     live status: radio, active mode, last heard, AMBE, network
+POST /api/ambe/rescan  look for the AMBE stick again
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+log = logging.getLogger("flexdv.web")
+PAGE = Path(__file__).with_name("index.html")
+
+
+class WebServer:
+    def __init__(self, app, host: str = "0.0.0.0", port: int = 8017):
+        self.app, self.host, self.port = app, host, port
+
+    async def start(self) -> None:
+        srv = await asyncio.start_server(self._handle, self.host, self.port)
+        log.info("configuration page on http://<this-host>:%d/", self.port)
+        self._srv = srv
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+            lines = head.decode("latin-1").split("\r\n")
+            method, path, _ = lines[0].split(" ", 2)
+            headers = {k.lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:] if l)}
+            body = b""
+            n = int(headers.get("content-length", "0") or 0)
+            if n > 1_000_000:
+                return await self._send(writer, 413, {"error": "too large"})
+            if n:
+                body = await reader.readexactly(n)
+            await self._route(writer, method, path.split("?")[0], body)
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError, ConnectionError):
+            pass
+        except Exception:
+            log.exception("web request failed")
+            await self._send(writer, 500, {"error": "internal error"})
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _route(self, w, method: str, path: str, body: bytes) -> None:
+        app = self.app
+        if method == "GET" and path in ("/", "/index.html"):
+            return await self._send(w, 200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        if method == "GET" and path == "/api/config":
+            return await self._send(w, 200, app.config.public())
+        if method == "POST" and path == "/api/config":
+            try:
+                data = json.loads(body or b"{}")
+            except json.JSONDecodeError:
+                return await self._send(w, 400, {"errors": ["bad JSON"]})
+            errors = app.config.update(data)
+            if errors:
+                return await self._send(w, 400, {"errors": errors})
+            await app.config_saved()
+            return await self._send(w, 200, {"ok": True, "config": app.config.public()})
+        if method == "GET" and path == "/api/status":
+            return await self._send(w, 200, app.status())
+        if method == "POST" and path == "/api/ambe/rescan":
+            await asyncio.get_running_loop().run_in_executor(None, app.rescan_ambe)
+            return await self._send(w, 200, app.status()["ambe"])
+        await self._send(w, 404, {"error": "not found"})
+
+    async def _send(self, w, code: int, payload, ctype: str = "application/json") -> None:
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Too Large", 500: "Error"}.get(code, "")
+        w.write(f"HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
+                "Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + data)
+        await w.drain()
