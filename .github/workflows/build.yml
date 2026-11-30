@@ -27,15 +27,15 @@ jobs:
 
   waveform:
     needs: test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm      # native arm64, the same way freedv-flex is built
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: Build arm64 waveform for FLEX-8000 / Aurora
         run: |
-          VER=${GITHUB_REF_NAME#v}
-          docker buildx build --platform linux/arm64 \
+          VER=$(grep -oP '"\K[^"]+' flexdv/__init__.py)
+          # SmartSDR lists a Docker waveform by its name AND version labels
+          docker buildx build --label com.flexradio.waveform.version=${VER} \
             --output type=oci,compression=gzip,dest=flexdv-waveform-${VER}.tar.gz --tag flexdv-waveform .
       - uses: actions/upload-artifact@v4
         with: { name: flexdv-waveform, path: "flexdv-waveform-*.tar.gz" }
