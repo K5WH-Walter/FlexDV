@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import signal
+import socket
 
 from . import __version__
 from .ambe.manager import AmbeManager
@@ -30,11 +31,41 @@ class _Discovery(asyncio.DatagramProtocol):
             self.fut.set_result((info.get("ip") or addr[0], info))
 
 
+def _discovery_socket() -> socket.socket:
+    """UDP 4992 shared with the radio's own discovery traffic (same as freedv-flex: SO_REUSEADDR)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if hasattr(socket, "SO_REUSEPORT"):
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except OSError:
+            pass
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.bind(("0.0.0.0", vita.DISCOVERY_PORT))
+    s.setblocking(False)
+    return s
+
+
+async def radio_on_localhost() -> bool:
+    """Running inside the radio's container, the API is on this host."""
+    try:
+        _r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", 4992), 1.5)
+        w.close()
+        return True
+    except (OSError, asyncio.TimeoutError):
+        return False
+
+
 async def discover(timeout: float = 30) -> tuple[str, dict]:
     loop = asyncio.get_running_loop()
     fut = loop.create_future()
-    transport, _ = await loop.create_datagram_endpoint(lambda: _Discovery(fut), local_addr=("0.0.0.0", vita.DISCOVERY_PORT),
-                                                       reuse_port=True, allow_broadcast=True)
+    try:
+        sock = _discovery_socket()
+    except OSError as e:
+        log.warning("cannot listen for discovery on UDP %d: %s", vita.DISCOVERY_PORT, e)
+        await asyncio.sleep(timeout)
+        raise asyncio.TimeoutError
+    transport, _ = await loop.create_datagram_endpoint(lambda: _Discovery(fut), sock=sock)
     try:
         return await asyncio.wait_for(fut, timeout)
     finally:
@@ -87,6 +118,9 @@ class App:
                 pass
         while not stop.is_set():
             ip = os.environ.get("SSDR_RADIO_ADDRESS") or self.config.get("radio", "address")
+            if not ip and await radio_on_localhost():
+                ip = "127.0.0.1"
+                log.info("running on the radio itself (API on 127.0.0.1)")
             if not ip:
                 log.info("waiting for a FlexRadio discovery broadcast...")
                 try:
