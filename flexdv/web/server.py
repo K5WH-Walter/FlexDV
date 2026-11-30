@@ -71,11 +71,24 @@ class WebServer:
         if method == "POST" and path == "/api/ambe/rescan":
             await asyncio.get_running_loop().run_in_executor(None, app.rescan_ambe)
             return await self._send(w, 200, app.status()["ambe"])
+        if method == "GET" and path == "/api/log":
+            return await self._send(w, 200, "\n".join(app.log_lines).encode(), "text/plain; charset=utf-8")
+        if method == "POST" and path == "/api/capture":
+            try:
+                secs = float(json.loads(body or b"{}").get("seconds", 5))
+            except (ValueError, json.JSONDecodeError):
+                secs = 5.0
+            return await self._send(w, 200, await app.capture(secs))
+        if method == "GET" and path == "/api/capture.wav":
+            if not app.last_capture:
+                return await self._send(w, 404, {"error": "no capture yet"})
+            return await self._send(w, 200, app.last_capture, "audio/wav",
+                                    extra="Content-Disposition: attachment; filename=flexdv-rx-capture.wav\r\n")
         await self._send(w, 404, {"error": "not found"})
 
-    async def _send(self, w, code: int, payload, ctype: str = "application/json") -> None:
+    async def _send(self, w, code: int, payload, ctype: str = "application/json", extra: str = "") -> None:
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Too Large", 500: "Error"}.get(code, "")
         w.write(f"HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(data)}\r\n"
-                "Cache-Control: no-store\r\nConnection: close\r\n\r\n".encode() + data)
+                f"Cache-Control: no-store\r\n{extra}Connection: close\r\n\r\n".encode() + data)
         await w.drain()

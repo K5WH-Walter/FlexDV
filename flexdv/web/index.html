@@ -275,14 +275,35 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint">Set TX level for the right deviation (about 2.4 kHz peak on M17). Use invert if other stations can't decode you, or you can't decode them.</p>
+    <p class="hint">TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
       <label>TX level (dB)<input data-k="radio.tx_level_db" type="number" step="0.5"></label>
-      <label>Invert RX<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
+      <label>Invert RX (non-M17 modes)<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
       <label>Invert TX<select data-k="radio.tx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
     </div>
+  </div>
+</section>
+
+<section id="diag">
+  <div class="card">
+    <h2>Live receive / transmit numbers</h2>
+    <p class="hint">Put a slice in M17 and tune to a signal. Sync hits mean the M17 pattern was found. Frames OK means voice decoded. Rising "bad" counts with no "OK" usually means a level or filter problem. RX level is the average of what the radio is sending the waveform.</p>
+    <div class="kv" id="dg-kv"></div>
+  </div>
+  <div class="card">
+    <h2>Record receive audio</h2>
+    <p class="hint">Records what the radio sends the active FlexDV mode while an M17 station is transmitting. Download the WAV file and send it to Claude for analysis.</p>
+    <div class="row"><button class="btn" id="cap-go" type="button">Record 6 seconds</button>
+      <a class="btn" id="cap-dl" href="/api/capture.wav" style="display:none;text-decoration:none">Download WAV</a>
+      <span id="cap-state" class="mono"></span></div>
+  </div>
+  <div class="card">
+    <h2>Log</h2>
+    <div class="row" style="margin-bottom:8px"><button class="btn small" id="log-refresh" type="button">Refresh</button>
+      <a class="btn small" href="/api/log" target="_blank" style="text-decoration:none">Open as text</a></div>
+    <pre id="log" class="mono" style="max-height:360px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap"></pre>
   </div>
 </section>
 
@@ -294,7 +315,7 @@
 
 <script>
 const TABS = [["status","Status"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
-              ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"]];
+              ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"],["diag","Diagnostics"]];
 const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", M17:"m17"};
 let cfg = null, dirty = false;
 
@@ -433,11 +454,23 @@ async function poll() {
       [["rf_tx","RF TX"],["rf_rx","RF RX"],["net_tx","Net TX"],["net_rx","Net RX"]].forEach(([k, t]) => c.append(el("span", {class: "cap" + (m.implemented[k] ? " y" : ""), text: t})));
       box.append(el("div", {class: "mode" + (m.mode === w.active_mode ? " active" : "")}, el("b", {text: m.mode}),
         el("div", {class: "s", text: `${m.operation} · ${m.state}${m.last_heard ? " · " + m.last_heard : ""}`}), c)); });
+    const dg = act.diag || {}; $("#dg-kv").innerHTML = "";
+    const order = [["rx_packets","RX packets"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
+      ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
+      ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
+    if (!w.active_mode) $("#dg-kv").append(el("div", {text: "Mode"}), el("div", {class: "mono", text: "no slice in a FlexDV mode"}));
+    else order.filter(([k]) => k in dg).forEach(([k, t]) => $("#dg-kv").append(el("div", {text: t}), el("div", {class: "mono", text: String(dg[k])})));
   } catch (e) { $("#p-radio").textContent = "page offline"; }
   setTimeout(poll, 2000);
 }
 
-(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); })();
+async function loadLog() { try { const t = await (await fetch("/api/log")).text(); const l = $("#log"); l.textContent = t; l.scrollTop = l.scrollHeight; } catch (e) {} }
+$("#log-refresh").onclick = loadLog;
+$("#cap-go").onclick = async () => { $("#cap-state").textContent = "recording 6 s..."; $("#cap-dl").style.display = "none";
+  const r = await (await fetch("/api/capture", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: 6})})).json();
+  if (r.ok) { $("#cap-state").textContent = `${r.mode}: ${r.seconds} s, peak ${r.peak}`; $("#cap-dl").style.display = ""; }
+  else $("#cap-state").textContent = r.error || "failed"; };
+(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); loadLog(); })();
 window.onbeforeunload = () => dirty ? "Unsaved changes" : undefined;
 </script>
 </body>

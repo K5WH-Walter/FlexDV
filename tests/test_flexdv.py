@@ -226,3 +226,12 @@ def test_waveform_m17_over_mock_radio(cfg):
         rx.demodulate(tx[i:i + 180])
     assert rx.status.last_heard == "K5WH" and rx.status.last_heard_dest == "@ALL"
     assert len(rx.speaker) > 8000 * 3 * 0.8      # roughly a second of decoded audio at 24 kHz
+    assert 1.5 < np.max(np.abs(tx)) < 3.0        # +/-2.4 kHz deviation scale, not the old 0.16
+
+    # Same signal with inverted polarity, lower level and some noise: still decodes
+    rx2 = M17Engine(WaveformContext(cfg))
+    noisy = -0.3 * tx + 0.02 * np.random.default_rng(3).standard_normal(len(tx)).astype(np.float32)
+    for i in range(0, len(noisy), 180):
+        rx2.demodulate(noisy[i:i + 180])
+    assert rx2.status.last_heard == "K5WH" and rx2.diag["rx_polarity"] == "inverted"
+    assert rx2.diag["frames_ok"] >= 25

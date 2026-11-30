@@ -72,6 +72,22 @@ async def discover(timeout: float = 30) -> tuple[str, dict]:
         transport.close()
 
 
+class RingLog(logging.Handler):
+    """Keeps the last lines of the log for the configuration page."""
+
+    def __init__(self, size: int = 500):
+        super().__init__()
+        from collections import deque
+        self.lines = deque(maxlen=size)
+        self.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        self.lines.append(self.format(record))
+
+
+RING = RingLog()
+
+
 class App:
     def __init__(self, config: Config):
         self.config = config
@@ -80,6 +96,8 @@ class App:
         self.ctx.net = NetworkManager(self.ctx)
         self.engines = self._engines()
         self.waveform: Waveform | None = None
+        self.last_capture: bytes = b""
+        self.log_lines = RING.lines
 
     def _engines(self):
         engines = []
@@ -98,6 +116,30 @@ class App:
     def rescan_ambe(self) -> None:
         self.ctx.ambe.reset()
         self.ctx.ambe.locate()
+
+    async def capture(self, seconds: float) -> dict:
+        """Record what the radio sends the active mode (discriminator audio) for analysis."""
+        eng = next((e for e in self.engines if self.waveform and e.short == self.waveform.active_mode), None)
+        if eng is None:
+            return {"ok": False, "error": "Put a slice in a FlexDV mode first."}
+        eng.capture = []
+        await asyncio.sleep(max(1.0, min(seconds, 20.0)))
+        chunks, eng.capture = eng.capture, None
+        import io
+        import wave
+        import numpy as np
+        x = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+        peak = float(np.max(np.abs(x))) if len(x) else 0.0
+        pcm = (x / (peak or 1.0) * 0.9 * 32767).astype("<i2") if len(x) else np.zeros(0, dtype="<i2")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(pcm.tobytes())
+        self.last_capture = buf.getvalue()
+        log.info("captured %.1f s of %s receive audio (peak %.4f before normalising)", len(x) / 24000, eng.short, peak)
+        return {"ok": True, "seconds": round(len(x) / 24000, 2), "peak": round(peak, 5), "mode": eng.short}
 
     def status(self) -> dict:
         return {"version": __version__,
@@ -156,6 +198,7 @@ def main() -> None:
     a = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    logging.getLogger().addHandler(RING)
     log.info("FlexDV %s starting", __version__)
     asyncio.run(App(Config(a.config)).run(a.web_port))
 

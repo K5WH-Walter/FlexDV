@@ -75,7 +75,9 @@ class AudioPacketizer:
         self.seq = 0
 
     def build(self, samples: np.ndarray) -> bytes:
-        s = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+        # DFM transmit needs more than +/-1.0 for wide modes (M17 ~ +/-2.2 peak);
+        # only guard against runaway values.
+        s = np.clip(np.asarray(samples, dtype=np.float32), -4.0, 4.0)
         stereo = np.repeat(s, 2).astype(">f4").tobytes()
         length_words = (HEADER_SIZE + len(stereo)) // 4
         # integer timestamp = UTC (1), fractional = real time (2)

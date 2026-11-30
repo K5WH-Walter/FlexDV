@@ -31,11 +31,16 @@ class M17Engine(ModeEngine):
         self.c2tx, self.c2rx = Codec2(), Codec2()
         taps = m17lib.RRC_5 / np.sqrt(5)          # libm17 taps carry gain sqrt(sps)
         r = ctx.config.get("radio", default={})
-        self.mod = FskModulator(m17lib.RRC_5, 5, level=0.25, invert=bool(r.get("tx_invert")))
-        self.demod = FskDemodulator(taps, 5, {
-            m17lib.SYNC_LSF: m17lib.sync_symbols(m17lib.SYNC_LSF),
-            m17lib.SYNC_STR: m17lib.sync_symbols(m17lib.SYNC_STR),
-        }, m17lib.SYM_PER_PLD, threshold=0.85, invert=bool(r.get("rx_invert")))
+        self.mod = FskModulator(m17lib.RRC_5, 5, level=1.5, invert=bool(r.get("tx_invert")))
+        # Receive polarity of the Flex DFM path is not known in advance, and
+        # M17's LSF and stream syncs are exact inverses, so run a demodulator
+        # for each polarity and keep only frames that pass FEC/CRC checks.
+        syncs = {m17lib.SYNC_LSF: m17lib.sync_symbols(m17lib.SYNC_LSF),
+                 m17lib.SYNC_STR: m17lib.sync_symbols(m17lib.SYNC_STR)}
+        self.demods = {pol: FskDemodulator(taps, 5, syncs, m17lib.SYM_PER_PLD, threshold=0.75, invert=pol)
+                       for pol in (False, True)}
+        self.diag.update({"sync_hits": 0, "lsf_ok": 0, "lsf_bad": 0, "frames_ok": 0, "frames_bad": 0,
+                          "best_sync": 0.0, "rx_polarity": "?", "tx_level": self.mod.level})
         self._half: bytes | None = None
         self._fn = 0
         self._lsf = None
@@ -95,26 +100,37 @@ class M17Engine(ModeEngine):
 
     # ---- receive (RF) ---------------------------------------------------
     def demodulate(self, disc: np.ndarray) -> None:
-        for fr in self.demod.process(disc):
-            if fr.sync == m17lib.SYNC_LSF:
-                lsf, err = m17lib.decode_lsf(fr.payload)
-                if m17lib.lsf_crc_ok(lsf):
+        d = self.diag
+        for inverted, demod in self.demods.items():
+            for fr in demod.process(disc):
+                d["sync_hits"] += 1
+                d["best_sync"] = max(0.99 * d["best_sync"], fr.score)
+                if fr.sync == m17lib.SYNC_LSF:
+                    lsf, err = m17lib.decode_lsf(fr.payload)
+                    if not m17lib.lsf_crc_ok(lsf):
+                        d["lsf_bad"] += 1
+                        continue
+                    d["lsf_ok"] += 1
+                    d["rx_polarity"] = "inverted" if inverted else "normal"
                     self._rx_lsf_ok = True
                     self._rx_lich.clear()
                     self.status.state = "rx"
                     self.heard(m17lib.callsign(lsf.src), m17lib.callsign(lsf.dst), fr.score)
-            else:
-                data, lich, fn, cnt, err = m17lib.decode_stream(fr.payload)
-                if err > 2_000_000 and cnt > 5:   # bad Viterbi metric and no valid LICH: false sync
-                    continue
-                self.status.state = "rx"
-                self.status.signal_quality = fr.score
-                self._late_entry(cnt, lich)
-                self.play_voice(np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])]))
-                if fn & 0x8000:
-                    self.status.state = "idle"
-                    self._rx_lsf_ok = False
-                    self.demod.locked_phase = None
+                else:
+                    data, lich, fn, cnt, err = m17lib.decode_stream(fr.payload)
+                    if cnt > 5 and err > 1_200_000:     # no valid LICH and poor Viterbi metric
+                        d["frames_bad"] += 1
+                        continue
+                    d["frames_ok"] += 1
+                    d["rx_polarity"] = "inverted" if inverted else "normal"
+                    self.status.state = "rx"
+                    self.status.signal_quality = fr.score
+                    self._late_entry(cnt, lich)
+                    self.play_voice(np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])]))
+                    if fn & 0x8000:
+                        self.status.state = "idle"
+                        self._rx_lsf_ok = False
+                        demod.locked_phase = None
 
     def _late_entry(self, cnt: int, lich: bytes) -> None:
         """Rebuild the LSF from LICH chunks if we missed the header."""

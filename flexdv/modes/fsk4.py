@@ -16,16 +16,22 @@ from ..dsp import StreamingFIR
 
 
 class FskModulator:
-    def __init__(self, taps: np.ndarray, sps: int, level: float = 0.25, invert: bool = False):
+    """`level` = baseband amplitude for a steady +3 symbol, as a fraction of the
+    radio's DFM full scale (1.0).  FlexRadio's ThumbDV D-STAR waveform drove
+    DFM at +/-0.75 for D-STAR's +/-1.2 kHz deviation, so 1.0 ~= 1.6 kHz."""
+
+    def __init__(self, taps: np.ndarray, sps: int, level: float = 1.5, invert: bool = False):
         self.fir = StreamingFIR(taps)
         self.sps = sps
-        self.level = level            # baseband amplitude for symbol +/-3
+        self.level = level
         self.invert = invert
+        # normalise so a run of +3 symbols comes out at exactly `level`
+        self._norm = sps / float(np.sum(taps))
 
     def __call__(self, symbols: np.ndarray) -> np.ndarray:
         up = np.zeros(len(symbols) * self.sps, dtype=np.float32)
         up[::self.sps] = np.asarray(symbols, dtype=np.float32) * (-1 if self.invert else 1)
-        return self.fir(up) * (self.level / 3.0)
+        return self.fir(up) * (self.level / 3.0) * self._norm
 
     def flush(self) -> np.ndarray:
         return self(np.zeros(len(self.fir.taps) // self.sps + 1))

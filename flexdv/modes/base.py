@@ -66,6 +66,8 @@ class ModeEngine:
         self._tx_ending = False
         self._running = False
         self._thread: threading.Thread | None = None
+        self.diag = {"rx_packets": 0, "tx_packets": 0, "rx_rms": 0.0, "tx_peak": 0.0}
+        self.capture = None            # list of arrays while a diagnostic capture runs
 
     # ---- lifecycle (called by the waveform core) ---------------------
     def activate(self) -> None:
@@ -104,6 +106,11 @@ class ModeEngine:
 
     # ---- realtime path (asyncio thread) ------------------------------
     def rx_packet(self, samples: np.ndarray) -> np.ndarray:
+        d = self.diag
+        d["rx_packets"] += 1
+        d["rx_rms"] = 0.98 * d["rx_rms"] + 0.02 * float(np.sqrt(np.mean(samples ** 2)))
+        if self.capture is not None:
+            self.capture.append(samples.copy())
         if not self.network_mode:
             try:
                 self._rxq.put_nowait(samples)
@@ -116,9 +123,13 @@ class ModeEngine:
             self._txq.put_nowait(mic)
         except queue.Full:
             pass
+        self.diag["tx_packets"] += 1
         if self.network_mode:
             return np.zeros(len(mic), dtype=np.float32)   # RF power is held at 0
-        return self.modulator.read(len(mic))
+        out = self.modulator.read(len(mic))
+        if len(out):
+            self.diag["tx_peak"] = max(0.95 * self.diag["tx_peak"], float(np.max(np.abs(out))))
+        return out
 
     # ---- worker ------------------------------------------------------
     def _worker(self) -> None:
@@ -190,7 +201,8 @@ class ModeEngine:
                 "operation": "network" if self.network_mode else "rf",
                 "last_heard": s.last_heard, "last_heard_dest": s.last_heard_dest,
                 "last_heard_time": s.last_heard_time, "quality": round(s.signal_quality, 2),
-                "detail": s.detail, "implemented": self.implemented()}
+                "detail": s.detail, "implemented": self.implemented(),
+                "diag": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.diag.items()}}
 
     def implemented(self) -> dict:
         return {"rf_tx": False, "rf_rx": False, "net_tx": False, "net_rx": False}

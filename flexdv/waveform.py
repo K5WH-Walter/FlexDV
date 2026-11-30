@@ -102,6 +102,7 @@ class Waveform:
         await self.api.command("sub radio all")
         await self.api.command("sub gps all")
         await self.api.command("sub tx all")
+        await self.api.command(f'message severity=info "FlexDV {__version__} connected: {" ".join(self.regs)}"')
 
     async def stop(self) -> None:
         if self.active_slice is not None:
