@@ -207,9 +207,16 @@ def test_waveform_m17_over_mock_radio(cfg):
             n += 180
             await asyncio.sleep(0.0075)
         radio.status("interlock state=UNKEY_REQUESTED tx_client_handle=0x1A2B3C4D")
-        for _ in range(120):                                 # keep clocking packets to drain the tail
+        for _ in range(160):                                 # keep clocking packets to drain the tail
             radio.send_audio(ids["tx_stream_in_id"], np.zeros(180), wf.udp_port)
             await asyncio.sleep(0.0075)
+        sent_after_tail = len(radio.received.get(ids["tx_stream_in_id"], []))
+        for _ in range(40):                                  # radio still sending mic packets...
+            radio.send_audio(ids["tx_stream_in_id"], np.zeros(180), wf.udp_port)
+            await asyncio.sleep(0.0075)
+        await asyncio.sleep(0.05)
+        # ...but the waveform has gone quiet, which is what lets the radio unkey
+        assert len(radio.received.get(ids["tx_stream_in_id"], [])) == sent_after_tail
         radio.status("interlock state=READY tx_client_handle=0x1A2B3C4D")
         await asyncio.sleep(0.1)
         await wf.stop()
@@ -237,3 +244,25 @@ def test_waveform_m17_over_mock_radio(cfg):
         rx2.demodulate(noisy[i:i + 180])
     assert rx2.status.last_heard == "K5WH" and rx2.diag["rx_polarity"] == "inverted"
     assert rx2.diag["frames_ok"] >= 25
+
+
+def test_tx_watchdog_unkeys_a_stuck_radio(cfg):
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        wf = Waveform(ctx, [M17Engine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        ids = radio.waveforms["FlexDV-M17"]
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.910000 in_use=1")
+        await asyncio.sleep(0.1)
+        radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
+        await asyncio.sleep(0.05)
+        radio.status("interlock state=UNKEY_REQUESTED tx_client_handle=0x1A2B3C4D")
+        for _ in range(int(5 / 0.0075)):                     # radio never reports READY
+            radio.send_audio(ids["tx_stream_in_id"], np.zeros(180), wf.udp_port)
+            await asyncio.sleep(0.0075)
+        await wf.stop()
+        return radio.commands, wf.transmitting
+    cmds, transmitting = asyncio.run(go())
+    assert "xmit 0" in cmds and not transmitting

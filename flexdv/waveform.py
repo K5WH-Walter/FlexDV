@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 
 
@@ -15,6 +16,7 @@ from .flex.api import FlexApi
 log = logging.getLogger("flexdv.waveform")
 
 WAVEFORM_PREFIX = "FlexDV-"
+TX_TIMEOUT_S = 180          # hard limit on one transmission
 
 
 @dataclass
@@ -82,6 +84,10 @@ class Waveform:
         self.transmitting = False
         self._saved_rfpower: str | None = None
         self._last_rfpower: str = ""
+        self._interlock = "READY"
+        self._tx_started = 0.0
+        self._tx_sent = 0
+        self._tx_done_logged = False
         self._vita: _VitaProtocol | None = None
         self.udp_port = 0
         self.api.on_status(self._on_status)
@@ -100,6 +106,7 @@ class Waveform:
         for short, engine in self.engines.items():
             if enabled.get(short, True):
                 await self._register(engine)
+        asyncio.create_task(self._tx_watchdog())
         await self.api.command("sub slice all")
         await self.api.command("sub radio all")
         await self.api.command("sub gps all")
@@ -161,12 +168,23 @@ class Waveform:
         samples = pkt.mono()
         if direction == "rx":
             out = engine.rx_packet(samples)
+            if self.transmitting:
+                return                      # freedv-flex sends no receive audio while transmitting
         else:
+            # Transmit audio only between PTT and the end of our tail.  The radio
+            # unkeys only after the waveform goes quiet on the TX stream (~10 ms,
+            # per freedv-flex); answering every mic packet held it in transmit.
+            if not engine.transmitting or engine.tx_finished():
+                if engine.transmitting and not self._tx_done_logged:
+                    self._tx_done_logged = True
+                    log.info("%s transmit tail sent (%d packets, peak %.2f); waiting for the radio to unkey",
+                             engine.short, self._tx_sent, engine.diag["tx_peak"])
+                return
             out = engine.tx_packet(samples)
             out = out * (10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20))
+            self._tx_sent += 1
         # Reply on the stream id the radio used for this packet, exactly as
         # freedv-flex does (FlexVitaTask: txStreamId_ = packet->stream_id).
-        # The *_out ids from "waveform create" are not what the radio listens on.
         sid = pkt.stream_id
         pz = self.packetizers.get(sid)
         if pz is None:
@@ -243,25 +261,60 @@ class Waveform:
             log.info("slice %d filter set to %d..%d Hz for %s", sid, lo, hi, eng.short)
 
     def _on_interlock(self, kv: dict) -> None:
-        if "state" in kv:
-            log.info("interlock %s (source=%s, tx_client=%s)", kv.get("state"), kv.get("source", "-"),
+        state = kv.get("state")
+        if state:
+            log.info("interlock %s (source=%s, tx_client=%s)", state, kv.get("source", "-"),
                      kv.get("tx_client_handle", "-"))
+            self._interlock = state
         if self.active_mode is None or self.active_slice is None:
+            return
+        eng = self.engines[self.active_mode]
+        # Ending transmit is never filtered: whatever the client handle, an
+        # unkey or READY from the radio always stops our transmit audio.
+        if state == "UNKEY_REQUESTED":
+            if eng.transmitting:
+                eng.end_tx()
+            return
+        if state == "READY":
+            if self.transmitting:
+                log.info("%s back to receive", eng.short)
+            self.transmitting = False
+            eng.rx_resumed()
             return
         handle = kv.get("tx_client_handle")
         slice_ = self.slices.get(self.active_slice)
         if handle is None or slice_ is None or int(handle, 16) != slice_.client_handle or not slice_.tx:
             return
-        eng = self.engines[self.active_mode]
-        state = kv.get("state")
         if state == "PTT_REQUESTED" and kv.get("source") != "TUNE":
             self.transmitting = True
+            self._tx_started = time.monotonic()
+            self._tx_sent = 0
+            self._tx_done_logged = False
+            self._warned_nomic = False
             eng.start_tx()
-        elif state == "UNKEY_REQUESTED":
-            eng.end_tx()
-        elif state == "READY":
-            self.transmitting = False
-            eng.rx_resumed()
+
+    async def _tx_watchdog(self) -> None:
+        """Never leave the radio stuck in transmit."""
+        while True:
+            await asyncio.sleep(0.5)
+            if not self.transmitting or self.active_mode is None:
+                continue
+            eng = self.engines[self.active_mode]
+            now = time.monotonic()
+            if self._tx_sent == 0 and now - self._tx_started > 1.0 and not getattr(self, "_warned_nomic", False):
+                self._warned_nomic = True
+                log.warning("transmitting for 1 s but the radio has sent no mic audio on the %s TX stream "
+                            "(mic packets seen this TX: %d)", eng.short, eng.diag["tx_packets"])
+            stuck_tail = eng.tx_finished() and self._interlock not in ("READY",) and \
+                (now - getattr(eng, "_tx_end_time", now)) > 3.0
+            too_long = (now - self._tx_started) > TX_TIMEOUT_S
+            if stuck_tail or too_long:
+                log.warning("radio still in transmit (%s) %s; sending xmit 0",
+                            self._interlock, "3 s after our tail" if stuck_tail else f"after {TX_TIMEOUT_S} s")
+                eng.end_tx()
+                await self.api.command("xmit 0")
+                self.transmitting = False
+                eng.rx_resumed()
 
     # ---- network-only operation keeps the transmitter quiet ----------
     async def _hold_rfpower(self) -> None:

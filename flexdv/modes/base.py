@@ -92,11 +92,16 @@ class ModeEngine:
         self.on_tx_start()
 
     def end_tx(self) -> None:
+        if self._tx_ending:
+            return
         self._tx_ending = True
+        self._tx_end_time = time.monotonic()
         self.on_tx_end()
 
     def tx_finished(self) -> bool:
-        return self._tx_ending and len(self.modulator) == 0
+        # the worker may still be framing the last mic audio; give it 0.3 s
+        return self._tx_ending and len(self.modulator) == 0 and \
+            time.monotonic() - getattr(self, "_tx_end_time", 0) > 0.3
 
     def rx_resumed(self) -> None:
         self.transmitting = self._tx_ending = False

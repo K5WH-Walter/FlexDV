@@ -118,7 +118,9 @@ class M17Engine(ModeEngine):
                     self.heard(m17lib.callsign(lsf.src), m17lib.callsign(lsf.dst), fr.score)
                 else:
                     data, lich, fn, cnt, err = m17lib.decode_stream(fr.payload)
-                    if cnt > 5 and err > 1_200_000:     # no valid LICH and poor Viterbi metric
+                    # a valid LICH counter (0-5) happens by chance 3 times in 4 on noise,
+                    # so the Viterbi path metric is the real test
+                    if cnt > 5 or err > 1_400_000:
                         d["frames_bad"] += 1
                         continue
                     d["frames_ok"] += 1
