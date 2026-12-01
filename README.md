@@ -75,7 +75,25 @@ DAX IQ channel free for FlexDV.
 Transverter: set up the Q5 as an XVTR in SmartSDR as usual. FlexDV sees the real
 VHF/UHF frequency.
 
-### Run on a Pi or PC instead (FLEX-6000, or testing)
+### Run on a Raspberry Pi (recommended for receive on the FLEX-8000)
+
+A waveform running *inside* the radio gets a receive stream too narrow for 9 kHz
+modes, and the radio can't send it DAX IQ. On a Pi on the same LAN, receive goes
+through DAX IQ and transmit through the waveform. FreeDV supports FLEX-6000 radios
+the same way.
+
+1. Raspberry Pi 4 or 5 with **Raspberry Pi OS 64-bit (Bookworm or later)**, wired
+   Ethernet to the same network as the radio.
+2. In SmartSDR, **uninstall the FlexDV waveform from the radio** (Tools → Waveforms),
+   so only one copy registers the modes.
+3. On the Pi, with your radio's IP address:
+   ```
+   curl -fsSL https://raw.githubusercontent.com/K5WH-Walter/FlexDV/main/scripts/install-pi.sh | sudo bash -s -- 192.168.3.82
+   ```
+4. Open the configuration page at `http://<pi-address>:8017/`. FlexDV starts at boot.
+   Log: `journalctl -u flexdv -f`. Update: run the same command again.
+
+### Docker on a Pi or PC (alternative)
 
 ```
 docker load < flexdv-waveform-<version>.tar.gz     # or build: docker build -t flexdv-waveform .

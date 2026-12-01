@@ -180,4 +180,5 @@ class M17Engine(ModeEngine):
 
     def wants_daxiq(self) -> bool:
         c = self.ctx.config
-        return not self.network_mode and c.get("m17", "rf", "rx_source", default="daxiq") == "daxiq"
+        return (not self.network_mode and not self.ctx.extra.get("in_radio")
+                and c.get("m17", "rf", "rx_source", default="daxiq") == "daxiq")

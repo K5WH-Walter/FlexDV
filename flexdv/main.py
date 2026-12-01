@@ -209,6 +209,12 @@ class App:
                     log.info("found %s %s (%s) at %s", info.get("model"), info.get("nickname"), info.get("callsign"), ip)
                 except asyncio.TimeoutError:
                     continue
+            # Inside the radio (Docker waveform) the radio is reached on its internal
+            # network; DAX IQ can't be delivered there (radio needs a LAN MAC address).
+            self.ctx.extra["in_radio"] = ip.startswith("127.") or ip.startswith("172.30.") or \
+                os.environ.get("FLEXDV_IN_RADIO") == "1"
+            if self.ctx.extra["in_radio"]:
+                log.info("running inside the radio: DAX IQ receive is not available here")
             self.waveform = Waveform(self.ctx, self.engines, ip)
             try:
                 await self.waveform.start()
