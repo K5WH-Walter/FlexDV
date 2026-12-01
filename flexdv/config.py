@@ -30,6 +30,8 @@ DEFAULTS: dict[str, Any] = {
         "tx_level_db": 0.0,
         "rx_invert": False,        # flip if your DFM receive polarity is reversed
         "tx_invert": False,
+        "daxiq_channel": 4,        # DAX IQ channel FlexDV may use for receive
+        "daxiq_rate": 48,          # kSPS
         "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
         "tx_test_level": 0.5,
     },
@@ -110,6 +112,7 @@ DEFAULTS: dict[str, Any] = {
             "destination": "@ALL",  # @ALL broadcast, a callsign, or "M17-XXX C"
             "can": 0,               # channel access number 0-15
             "offset_hz": 5000,      # M17 signal sits this far above the slice frequency
+            "rx_source": "daxiq",   # daxiq | waveform
             "repeater_offset_khz": 0,
         },
         "reflectors": [
@@ -252,6 +255,10 @@ def validate(c: dict) -> list[str]:
         errs.append("Unknown transmit test signal.")
     if "tx_test_level" in r and not (0.0 < float(r["tx_test_level"]) <= 2.0):
         errs.append("Test level must be between 0 and 2.")
+    if "daxiq_channel" in r and not (1 <= int(r["daxiq_channel"]) <= 4):
+        errs.append("DAX IQ channel must be 1-4.")
+    if "daxiq_rate" in r and int(r["daxiq_rate"]) not in (24, 48, 96, 192):
+        errs.append("DAX IQ rate must be 24, 48, 96 or 192 kSPS.")
     amb = c.get("ambe", {})
     if "mode" in amb and amb["mode"] not in ("auto", "usb", "network"):
         errs.append("AMBE location must be auto, usb or network.")

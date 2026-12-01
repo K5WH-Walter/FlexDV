@@ -337,3 +337,50 @@ def test_raw_packet_capture(cfg):
     z = zipfile.ZipFile(io.BytesIO(blob))
     txt = z.read("packets.txt").decode()
     assert " in  sid=" in txt and " out sid=" in txt and "bytes=1052" in txt
+
+
+def test_m17_receive_via_daxiq(cfg):
+    """Full receive chain: DAX IQ (48 kSPS, little-endian) -> FM demod -> M17 -> heard."""
+    from flexdv.dsp import FmSubcarrier
+
+    # baseband of an M17 transmission from another station
+    src = M17Engine(WaveformContext(cfg))
+    src.start_tx()
+    t = np.arange(160) / 8000
+    for k in range(30):
+        src.encode_voice(0.3 * np.sin(2 * np.pi * 400 * (t + k * 0.02)))
+    src.end_tx()
+    bb = src.modulator.read(len(src.modulator), pad=False)
+    # as the radio's DAX IQ would show it: complex FM centred on the pan, at 48 kSPS
+    iq = FmSubcarrier(fc=0.0, hz_per_unit=1600.0, fs=48000.0, amp=0.3).modulate_iq(np.repeat(bb, 2))
+    iq = (iq + 0.01 * (np.random.default_rng(9).standard_normal(len(iq))
+                       + 1j * np.random.default_rng(10).standard_normal(len(iq)))).astype(np.complex64)
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = M17Engine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.905000 "
+                     "rxant=XVTA pan=0x40000000 in_use=1")
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if eng.external_rx:
+                break
+        for i, k in enumerate(range(0, len(iq), 256)):
+            radio.send_daxiq(iq[k:k + 256], wf.udp_port, i)
+            await asyncio.sleep(0.002)
+        await asyncio.sleep(0.5)
+        desc = wf.describe()
+        await wf.stop()
+        return radio.commands, eng, desc
+    cmds, eng, desc = asyncio.run(go())
+    assert "display pan c freq=144.910000 ant=XVTA" in cmds          # centred on slice + 5 kHz
+    assert "dax iq set 4 pan=0x40000001 rate=48" in cmds
+    assert "stream create type=dax_iq daxiq_channel=4" in cmds
+    assert desc["daxiq"]["endian"] == "little" and desc["daxiq"]["packets"] > 100
+    assert eng.status.last_heard == "K5WH", eng.diag
+    assert eng.diag["frames_ok"] >= 15                          # 30 x 20 ms voice = 16 M17 frames sent
+    assert "stream remove 0x20000004" in cmds and "display pan r 0x40000001" in cmds

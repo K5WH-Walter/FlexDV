@@ -177,3 +177,7 @@ class M17Engine(ModeEngine):
 
     def channel_offset_hz(self) -> float:
         return self.fm.fc
+
+    def wants_daxiq(self) -> bool:
+        c = self.ctx.config
+        return not self.network_mode and c.get("m17", "rf", "rx_source", default="daxiq") == "daxiq"

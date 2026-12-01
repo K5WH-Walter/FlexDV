@@ -245,6 +245,7 @@
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
         <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
         <label>Signal offset above slice (Hz)<input data-k="m17.rf.offset_hz" type="number" step="500" min="4500" max="5500"></label>
+        <label>Receive through<select data-k="m17.rf.rx_source"><option value="daxiq">DAX IQ (recommended)</option><option value="waveform">Waveform stream</option></select></label>
       </div>
       <p class="hint" style="margin-top:10px"><b>Tune the slice 5 kHz below the M17 channel.</b> The radio only transmits one side of the waveform's signal, so FlexDV places M17 above the slice frequency. For a channel on 144.91000 MHz, tune the slice to 144.90500 MHz. The Status tab shows the exact channel frequency.</p>
     </div>
@@ -277,11 +278,13 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint">TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
+    <p class="hint">Receive comes in through a DAX IQ channel, because the waveform receive stream on the FLEX-8000 is too narrow for 9 kHz digital modes. While M17 is selected, FlexDV opens its own panadapter, hidden from your SmartSDR window, and uses the channel set below. Don't assign that DAX IQ channel to anything else. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
       <label>TX level (dB)<input data-k="radio.tx_level_db" type="number" step="0.5"></label>
+      <label>DAX IQ channel for receive<select data-k="radio.daxiq_channel"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+      <label>DAX IQ rate (kSPS)<select data-k="radio.daxiq_rate"><option value="24">24</option><option value="48">48</option><option value="96">96</option><option value="192">192</option></select></label>
       <label>Invert RX (non-M17 modes)<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
       <label>Invert TX<select data-k="radio.tx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
     </div>
@@ -374,7 +377,7 @@ function bindInputs() {
     inp.onchange = () => { let val = inp.value;
       if (inp.type === "number") val = val === "" ? 0 : Number(val);
       if (val === "true" || val === "false") val = val === "true";
-      if (k === "dmr.rf.timeslot") val = Number(val);
+      if (k === "dmr.rf.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
       set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup")) render(); };
   });
 }
@@ -462,6 +465,7 @@ async function poll() {
     const pt = $("#p-tx"); pt.textContent = w.transmitting ? "TX" : "RX"; pt.className = "pill" + (w.transmitting ? " tx" : "");
     const act = (s.modes || []).find(m => m.mode === w.active_mode) || {};
     const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"], ["Digital channel", w.channel_mhz ? w.channel_mhz.toFixed(5) + " MHz (slice + offset)" : "-"],
+                ["Receive via", w.daxiq ? `DAX IQ ch ${w.daxiq.channel}, ${w.daxiq.rate_ksps} kSPS: ${w.daxiq.state}` : (w.active_mode ? "waveform stream" : "-")],
                 ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
@@ -475,6 +479,9 @@ async function poll() {
     const order = [["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
       ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
       ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
+    if (w.daxiq) [["DAX IQ state", w.daxiq.state], ["DAX IQ packets", w.daxiq.packets], ["DAX IQ gaps", w.daxiq.seq_gaps],
+      ["DAX IQ level", w.daxiq.iq_level], ["DAX IQ byte order", w.daxiq.endian], ["DAX IQ pan / stream", `${w.daxiq.pan} / ${w.daxiq.stream}`],
+      ["DAX IQ centre", w.daxiq.center_mhz + " MHz"]].forEach(([k, v]) => $("#dg-kv").append(el("div", {text: k}), el("div", {class: "mono", text: String(v)})));
     if (!w.active_mode) $("#dg-kv").append(el("div", {text: "Mode"}), el("div", {class: "mono", text: "no slice in a FlexDV mode"}));
     else order.filter(([k]) => k in dg).forEach(([k, t]) => $("#dg-kv").append(el("div", {text: t}), el("div", {class: "mono", text: String(dg[k])})));
   } catch (e) { $("#p-radio").textContent = "page offline"; }

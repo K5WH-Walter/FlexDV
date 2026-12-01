@@ -71,6 +71,7 @@ class ModeEngine:
         self.diag = {"rx_packets": 0, "tx_packets": 0, "rx_rms": 0.0, "tx_peak": 0.0,
                      "rx_packet_len": 0, "rx_zero_tail": 0}
         self.capture = None            # list of arrays while a diagnostic capture runs
+        self.external_rx = False       # True while receive comes from DAX IQ, not the waveform stream
 
     # ---- lifecycle (called by the waveform core) ---------------------
     def activate(self) -> None:
@@ -121,6 +122,8 @@ class ModeEngine:
         if len(samples) >= 16 and not samples[-8:].any() and samples[:-16].any():
             d["rx_zero_tail"] += 1      # radio padded the packet with zeros (seen on 0.1.3)
         d["rx_rms"] = 0.98 * d["rx_rms"] + 0.02 * float(np.sqrt(np.mean(samples ** 2)))
+        if self.external_rx:            # receive comes from DAX IQ; still feed the speaker
+            return self.speaker.read(len(samples))
         if self.capture is not None:
             self.capture.append(samples.copy())
         if not self.network_mode:
@@ -129,6 +132,20 @@ class ModeEngine:
             except queue.Full:
                 pass
         return self.speaker.read(len(samples))
+
+    def feed_disc(self, disc: np.ndarray) -> None:
+        """Discriminator samples at 24 kSPS from DAX IQ (asyncio thread)."""
+        if self.capture is not None:
+            self.capture.append(disc.copy())
+        if self.network_mode or self.transmitting:
+            return
+        try:
+            self._rxq.put_nowait(("disc", disc))
+        except queue.Full:
+            pass
+
+    def wants_daxiq(self) -> bool:
+        return False
 
     def tx_packet(self, mic: np.ndarray) -> np.ndarray:
         try:
@@ -184,7 +201,10 @@ class ModeEngine:
                 rx = self._rxq.get_nowait()
                 did = True
                 if not self.transmitting:
-                    self.demodulate(self.shape_rx(rx))
+                    if isinstance(rx, tuple):          # already FM-demodulated (DAX IQ)
+                        self.demodulate(rx[1])
+                    else:
+                        self.demodulate(self.shape_rx(rx))
             except queue.Empty:
                 pass
             except Exception:

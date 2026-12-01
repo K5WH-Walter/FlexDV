@@ -45,7 +45,24 @@ class MockRadio:
                 reply = " ".join(f"{k}=0x{v:08x}" for k, v in ids.items())
             elif "udpport=" in cmd:
                 self.udp_port = int(cmd.split("udpport=")[1])
+            elif cmd.startswith("client udpport "):
+                self.client_udpport = int(cmd.split()[-1])
+            elif cmd.startswith("display pan c "):
+                reply = "0x40000001"
+            elif cmd.startswith("stream create type=dax_iq"):
+                reply = "0x20000004"
+                self.dax_stream = 0x20000004
             writer.write(f"R{seq}|0|{reply}\n".encode())
+
+    def send_daxiq(self, iq: np.ndarray, port: int, seq: int):
+        """DAX IQ: little-endian float32 I/Q pairs (as measured by M0LTE)."""
+        import struct
+        payload = np.empty(len(iq) * 2, dtype="<f4")
+        payload[0::2], payload[1::2] = iq.real, iq.imag
+        body = payload.tobytes()
+        hdr = struct.pack(">BBHIQIQ", 0x18, 0x60 | (seq & 0xF), (28 + len(body)) // 4, self.dax_stream,
+                          (0x001C2D << 32) | 0x534C02E3, 0, 0)
+        self.vita_transport.sendto(hdr + body, ("127.0.0.1", port))
 
     def _sid(self, _k):
         self.next_sid += 2

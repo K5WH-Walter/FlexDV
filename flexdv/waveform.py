@@ -28,6 +28,8 @@ class SliceState:
     rf_mhz: float = 0.0
     filter_lo: str = ""
     filter_hi: str = ""
+    pan: str = ""
+    rxant: str = ""
 
 
 @dataclass
@@ -66,6 +68,9 @@ class _VitaProtocol(asyncio.DatagramProtocol):
         if raw is not None and len(raw) < 20000:
             raw.append((time.monotonic(), bytes(data), "in"))
         pkt = vita.parse(data)
+        dax = self.owner.daxiq
+        if pkt is not None and dax is not None and dax.handle(pkt):
+            return
         if pkt is not None and pkt.is_waveform_in:
             self.owner.on_audio(pkt)
 
@@ -91,6 +96,7 @@ class Waveform:
         self._radio_txfilter = ("100", "2900")    # last transmit filter the radio reported
         self._saved_txfilter: tuple | None = None
         self.raw_capture: list | None = None     # lab: raw datagrams, both directions
+        self.daxiq = None                        # DaxIqReceiver while a mode receives via DAX IQ
         self._tx_started = 0.0
         self._tx_sent = 0
         self._tx_done_logged = False
@@ -124,6 +130,7 @@ class Waveform:
             await self.api.command(f"slice set {self.active_slice} mode=FM")
         await self._restore_rfpower()
         await self._restore_txfilter()
+        await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
         # remove the first registered one and let disconnect clean the rest.
@@ -222,6 +229,12 @@ class Waveform:
             s.tx = kv["tx"] == "1"
         if "RF_frequency" in kv:
             s.rf_mhz = float(kv["RF_frequency"])
+            if sid == self.active_slice and self.daxiq is not None:
+                asyncio.ensure_future(self.daxiq.retune(self._channel_mhz(sid)))
+        if "pan" in kv:
+            s.pan = kv["pan"]
+        if "rxant" in kv:
+            s.rxant = kv["rxant"]
         if "filter_lo" in kv or "filter_hi" in kv:
             s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             if sid == self.active_slice:
@@ -248,6 +261,7 @@ class Waveform:
     def _set_active(self, sid: int | None, mode: str | None) -> None:
         if self.active_mode and self.active_mode != mode:
             self.engines[self.active_mode].deactivate()
+            asyncio.ensure_future(self._stop_daxiq())
             asyncio.ensure_future(self._restore_rfpower())
             asyncio.ensure_future(self._restore_txfilter())
         self.active_slice, self.active_mode = sid, mode
@@ -257,10 +271,43 @@ class Waveform:
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
             asyncio.ensure_future(self._set_slice_filter(sid, eng))
             asyncio.ensure_future(self._open_txfilter(eng))
+            if eng.wants_daxiq() and self.daxiq is None:
+                asyncio.ensure_future(self._start_daxiq(sid, eng))
             if eng.network_mode:
                 asyncio.ensure_future(self._hold_rfpower())
             if self.ctx.net:
                 self.ctx.net.mode_selected(mode, eng)
+
+    def _channel_mhz(self, sid: int) -> float:
+        s = self.slices.get(sid)
+        eng = self.engines.get(self.active_mode) if self.active_mode else None
+        off = eng.channel_offset_hz() if eng is not None and hasattr(eng, "channel_offset_hz") else 0.0
+        return (s.rf_mhz if s else 0.0) + off / 1e6
+
+    async def _start_daxiq(self, sid: int, eng) -> None:
+        from .flex.daxiq import DaxIqReceiver
+        cfg = self.ctx.config
+        rx = DaxIqReceiver(self.api, channel=int(cfg.get("radio", "daxiq_channel", default=4)),
+                           rate_ksps=int(cfg.get("radio", "daxiq_rate", default=48)),
+                           on_samples=eng.feed_disc)
+        self.daxiq = rx
+        s = self.slices.get(sid)
+        ok = await rx.start(self._channel_mhz(sid), s.rxant if s else "", self.udp_port)
+        if ok and self.active_mode == eng.short:
+            eng.external_rx = True
+        else:
+            log.warning("DAX IQ receive not available (%s); using the waveform receive stream", rx.state)
+            await rx.stop()
+            self.daxiq = None
+            eng.external_rx = False
+
+    async def _stop_daxiq(self) -> None:
+        rx, self.daxiq = self.daxiq, None
+        for e in self.engines.values():
+            e.external_rx = False
+        if rx is not None:
+            await rx.stop()
+            log.info("DAX IQ receive stopped")
 
     async def _open_txfilter(self, eng) -> None:
         """The radio's transmit filter is global (default ~3 kHz SSB) and limits
@@ -368,6 +415,7 @@ class Waveform:
                 "active_mode": self.active_mode, "transmitting": self.transmitting,
                 "frequency_mhz": s.rf_mhz if s else None,
                 "slice_filter": f"{s.filter_lo} .. {s.filter_hi} Hz" if s and s.filter_lo else "",
+                "daxiq": self.daxiq.describe() if self.daxiq else None,
                 "channel_mhz": (s.rf_mhz + self.engines[self.active_mode].channel_offset_hz() / 1e6)
                 if s and self.active_mode and hasattr(self.engines[self.active_mode], "channel_offset_hz") else None,
                 "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}
