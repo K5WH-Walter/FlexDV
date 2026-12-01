@@ -310,6 +310,13 @@
       <span id="cap-state" class="mono"></span></div>
   </div>
   <div class="card">
+    <h2>Record raw packets (3 seconds)</h2>
+    <p class="hint">Records every audio packet between the radio and the waveform exactly as sent, before any processing. Do it with the slice in the mode you're testing and the M17 station transmitting, then send the ZIP file to Claude.</p>
+    <div class="row"><button class="btn" id="raw-go" type="button">Record packets</button>
+      <a class="btn" id="raw-dl" href="/api/rawcapture.zip" style="display:none;text-decoration:none">Download ZIP</a>
+      <span id="raw-state" class="mono"></span></div>
+  </div>
+  <div class="card">
     <h2>Log</h2>
     <div class="row" style="margin-bottom:8px"><button class="btn small" id="log-refresh" type="button">Refresh</button>
       <a class="btn small" href="/api/log" target="_blank" style="text-decoration:none">Open as text</a></div>
@@ -480,6 +487,10 @@ $("#cap-go").onclick = async () => { $("#cap-state").textContent = "recording 6 
   const r = await (await fetch("/api/capture", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: 6})})).json();
   if (r.ok) { $("#cap-state").textContent = `${r.mode}: ${r.seconds} s, peak ${r.peak}`; $("#cap-dl").style.display = ""; }
   else $("#cap-state").textContent = r.error || "failed"; };
+$("#raw-go").onclick = async () => { $("#raw-state").textContent = "recording 3 s..."; $("#raw-dl").style.display = "none";
+  const r = await (await fetch("/api/rawcapture", {method: "POST"})).json();
+  if (r.ok) { $("#raw-state").textContent = `${r.packets} packets, sequence gaps ${r.seq_gaps}`; $("#raw-dl").style.display = ""; loadLog(); }
+  else $("#raw-state").textContent = r.error || "failed"; };
 (async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); loadLog(); })();
 window.onbeforeunload = () => dirty ? "Unsaved changes" : undefined;
 </script>

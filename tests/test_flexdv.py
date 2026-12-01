@@ -294,3 +294,34 @@ def test_tx_test_tone(cfg):
     f = np.fft.rfftfreq(len(x), 1 / 24000)[np.argmax(np.abs(np.fft.rfft(x)))]
     assert abs(f - 1000) < 20 and abs(np.max(np.abs(x)) - 0.5) < 0.01
     cfg.update({"radio": {"tx_test": "off"}})
+
+
+def test_raw_packet_capture(cfg):
+    import io
+    import zipfile
+    from flexdv.main import App
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        app = App(cfg)
+        app.waveform = Waveform(app.ctx, app.engines[:1], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await app.waveform.start()
+        ids = radio.waveforms["FlexDV-M17"]
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.910000 in_use=1")
+        await asyncio.sleep(0.1)
+
+        async def feed():
+            for _ in range(200):
+                radio.send_audio(ids["rx_stream_in_id"], np.zeros(128), app.waveform.udp_port)
+                await asyncio.sleep(0.005)
+        task = asyncio.create_task(feed())
+        res = await app.raw_capture(1.0)
+        await task
+        await app.waveform.stop()
+        return res, app.last_raw
+    res, blob = asyncio.run(go())
+    assert res["ok"] and res["packets"] > 50
+    z = zipfile.ZipFile(io.BytesIO(blob))
+    txt = z.read("packets.txt").decode()
+    assert " in  sid=" in txt and " out sid=" in txt and "bytes=1052" in txt

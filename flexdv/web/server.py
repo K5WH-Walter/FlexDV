@@ -79,6 +79,13 @@ class WebServer:
             except (ValueError, json.JSONDecodeError):
                 secs = 5.0
             return await self._send(w, 200, await app.capture(secs))
+        if method == "POST" and path == "/api/rawcapture":
+            return await self._send(w, 200, await app.raw_capture(3))
+        if method == "GET" and path == "/api/rawcapture.zip":
+            if not app.last_raw:
+                return await self._send(w, 404, {"error": "no raw capture yet"})
+            return await self._send(w, 200, app.last_raw, "application/zip",
+                                    extra="Content-Disposition: attachment; filename=flexdv-packets.zip\r\n")
         if method == "GET" and path == "/api/capture.wav":
             if not app.last_capture:
                 return await self._send(w, 404, {"error": "no capture yet"})

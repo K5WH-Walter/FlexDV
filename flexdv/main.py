@@ -97,6 +97,7 @@ class App:
         self.engines = self._engines()
         self.waveform: Waveform | None = None
         self.last_capture: bytes = b""
+        self.last_raw: bytes = b""
         self.log_lines = RING.lines
 
     def _engines(self):
@@ -142,6 +143,44 @@ class App:
         self.last_capture = buf.getvalue()
         log.info("captured %.1f s of %s receive audio (peak %.4f before normalising)", len(x) / 24000, eng.short, peak)
         return {"ok": True, "seconds": round(len(x) / 24000, 2), "peak": round(peak, 5), "mode": eng.short}
+
+    async def raw_capture(self, seconds: float) -> dict:
+        """Lab: every VITA datagram in and out, untouched, plus a summary in the log."""
+        if not self.waveform:
+            return {"ok": False, "error": "not connected to the radio"}
+        import struct
+        import zipfile
+        import io
+        from collections import Counter
+        self.waveform.raw_capture = []
+        await asyncio.sleep(max(1.0, min(seconds, 10.0)))
+        pk, self.waveform.raw_capture = self.waveform.raw_capture, None
+        t0 = pk[0][0] if pk else 0.0
+        lines, sizes, seqgaps, last_seq = [], Counter(), 0, {}
+        bin_buf = io.BytesIO()
+        for t, d, way in pk:
+            if len(d) < 28:
+                continue
+            ptype, tst, length, sid = struct.unpack_from(">BBHI", d)
+            seq = tst & 0x0F
+            key = (way, sid)
+            if way == "in" and key in last_seq and seq != (last_seq[key] + 1) % 16:
+                seqgaps += 1
+            last_seq[key] = seq
+            sizes[(way, f"{sid:08x}", len(d), length)] += 1
+            lines.append(f"{t - t0:9.5f} {way:3s} sid={sid:08x} type={ptype:02x} tst={tst:02x} seq={seq:2d} "
+                         f"lenfield={length} bytes={len(d)}")
+            bin_buf.write(struct.pack(">dB H", t - t0, 1 if way == "in" else 0, len(d)) + d)
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("packets.txt", "\n".join(lines))
+            z.writestr("packets.bin", bin_buf.getvalue())
+            z.writestr("README.txt", "packets.bin: repeated [float64 time][uint8 1=in 0=out][uint16 len][datagram]\n")
+        self.last_raw = zbuf.getvalue()
+        log.info("raw capture: %d datagrams; sequence gaps %d", len(pk), seqgaps)
+        for (way, sid, n, lf), c in sizes.most_common(10):
+            log.info("  %s stream %s: %d packets of %d bytes (length field %d words)", way, sid, c, n, lf)
+        return {"ok": True, "packets": len(pk), "seq_gaps": seqgaps}
 
     def status(self) -> dict:
         return {"version": __version__,

@@ -62,6 +62,9 @@ class _VitaProtocol(asyncio.DatagramProtocol):
         self.transport = transport
 
     def datagram_received(self, data, addr):
+        raw = self.owner.raw_capture
+        if raw is not None and len(raw) < 20000:
+            raw.append((time.monotonic(), bytes(data), "in"))
         pkt = vita.parse(data)
         if pkt is not None and pkt.is_waveform_in:
             self.owner.on_audio(pkt)
@@ -85,6 +88,7 @@ class Waveform:
         self._saved_rfpower: str | None = None
         self._last_rfpower: str = ""
         self._interlock = "READY"
+        self.raw_capture: list | None = None     # lab: raw datagrams, both directions
         self._tx_started = 0.0
         self._tx_sent = 0
         self._tx_done_logged = False
@@ -189,7 +193,10 @@ class Waveform:
         pz = self.packetizers.get(sid)
         if pz is None:
             pz = self.packetizers[sid] = vita.AudioPacketizer(sid)
-        self._vita.transport.sendto(pz.build(out))
+        datagram = pz.build(out)
+        if self.raw_capture is not None and len(self.raw_capture) < 20000:
+            self.raw_capture.append((time.monotonic(), datagram, "out"))
+        self._vita.transport.sendto(datagram)
 
     # ---- status from the radio --------------------------------------
     def _on_status(self, name: str, obj: str, kv: dict) -> None:
