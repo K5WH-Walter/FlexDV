@@ -75,10 +75,16 @@ class AudioPacketizer:
         self.seq = 0
 
     def build(self, samples: np.ndarray) -> bytes:
-        # DFM transmit needs more than +/-1.0 for wide modes (M17 ~ +/-2.2 peak);
-        # only guard against runaway values.
-        s = np.clip(np.asarray(samples, dtype=np.float32), -4.0, 4.0)
-        stereo = np.repeat(s, 2).astype(">f4").tobytes()
+        """Waveform streams are complex I/Q at 24 kSPS (I in the first word of each
+        pair, Q in the second).  Complex input goes out as I/Q; real input is
+        duplicated into both words, as freedv-flex sends its audio."""
+        x = np.asarray(samples)
+        pairs = np.empty(len(x) * 2, dtype=np.float32)
+        if np.iscomplexobj(x):
+            pairs[0::2], pairs[1::2] = x.real, x.imag
+        else:
+            pairs[0::2] = pairs[1::2] = x
+        stereo = np.clip(pairs, -1.0, 1.0).astype(">f4").tobytes()
         length_words = (HEADER_SIZE + len(stereo)) // 4
         # integer timestamp = UTC (1), fractional = real time (2)
         tstype = (((0x02 << 2) | 0x01) << 4) | (self.seq & 0x0F)

@@ -88,6 +88,8 @@ class Waveform:
         self._saved_rfpower: str | None = None
         self._last_rfpower: str = ""
         self._interlock = "READY"
+        self._radio_txfilter = ("100", "2900")    # last transmit filter the radio reported
+        self._saved_txfilter: tuple | None = None
         self.raw_capture: list | None = None     # lab: raw datagrams, both directions
         self._tx_started = 0.0
         self._tx_sent = 0
@@ -121,6 +123,7 @@ class Waveform:
         if self.active_slice is not None:
             await self.api.command(f"slice set {self.active_slice} mode=FM")
         await self._restore_rfpower()
+        await self._restore_txfilter()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
         # remove the first registered one and let disconnect clean the rest.
@@ -150,12 +153,9 @@ class Waveform:
         for sid in (reg.rx_out, reg.tx_out):
             self.packetizers[sid] = vita.AudioPacketizer(sid)
         p = f"waveform set {name} "
-        lo, hi = engine.rx_filter
-        tlo, thi = engine.tx_filter
-        # depth=256 as in the current FreeDV waveform; the radio rejects the old depth=8
-        for cmd in ("tx=1", f"rx_filter low_cut={lo}", f"rx_filter high_cut={hi}", "rx_filter depth=256",
-                    f"tx_filter low_cut={tlo}", f"tx_filter high_cut={thi}", "tx_filter depth=256",
-                    f"udpport={self.udp_port}"):
+        # Exactly what freedv-flex sends: no rx_filter/tx_filter edges (they are
+        # accepted but changed the receive stream), depth=256, then the UDP port.
+        for cmd in ("tx=1", "rx_filter depth=256", "tx_filter depth=256", f"udpport={self.udp_port}"):
             await self.api.command(p + cmd)
         log.info("registered %s (%s, underlying %s) rx_in=%08x tx_in=%08x (radio also listed rx_out=%08x tx_out=%08x)",
                  name, engine.name, engine.underlying, reg.rx_in, reg.tx_in, reg.rx_out, reg.tx_out)
@@ -206,9 +206,11 @@ class Waveform:
             self._on_interlock(kv)
         elif name == "radio" and "callsign" in kv:
             self.ctx.radio_callsign = kv["callsign"]
-        elif name == "transmit" and "rfpower" in kv:
-            if self._saved_rfpower is None:
+        elif name == "transmit":
+            if "rfpower" in kv and self._saved_rfpower is None:
                 self._last_rfpower = kv["rfpower"]
+            if self._saved_txfilter is None and ("lo" in kv or "hi" in kv):
+                self._radio_txfilter = (kv.get("lo", self._radio_txfilter[0]), kv.get("hi", self._radio_txfilter[1]))
         elif name == "gps" and "grid" in kv:
             self.ctx.radio_grid = kv["grid"]
 
@@ -247,16 +249,39 @@ class Waveform:
         if self.active_mode and self.active_mode != mode:
             self.engines[self.active_mode].deactivate()
             asyncio.ensure_future(self._restore_rfpower())
+            asyncio.ensure_future(self._restore_txfilter())
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
             eng.activate()
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
             asyncio.ensure_future(self._set_slice_filter(sid, eng))
+            asyncio.ensure_future(self._open_txfilter(eng))
             if eng.network_mode:
                 asyncio.ensure_future(self._hold_rfpower())
             if self.ctx.net:
                 self.ctx.net.mode_selected(mode, eng)
+
+    async def _open_txfilter(self, eng) -> None:
+        """The radio's transmit filter is global (default ~3 kHz SSB) and limits
+        waveform TX; the waveform's own tx_filter has no effect.  Open it for the
+        digital mode and put the operator's setting back afterwards."""
+        lo, hi = eng.tx_filter
+        if self._saved_txfilter is None:
+            self._saved_txfilter = self._radio_txfilter
+        code, msg = await self.api.command(f"transmit set filter_low={lo} filter_high={hi}")
+        if code:
+            log.warning("transmit filter %d..%d refused: %08x %s", lo, hi, code, msg)
+        else:
+            log.info("transmit filter opened to %d..%d Hz for %s (was %s..%s)", lo, hi, eng.short,
+                     *self._saved_txfilter)
+
+    async def _restore_txfilter(self) -> None:
+        if self._saved_txfilter is not None:
+            lo, hi = self._saved_txfilter
+            self._saved_txfilter = None
+            await self.api.command(f"transmit set filter_low={lo} filter_high={hi}")
+            log.info("transmit filter restored to %s..%s Hz", lo, hi)
 
     async def _set_slice_filter(self, sid: int, eng) -> None:
         """Open the slice filter for the mode, as freedv-flex does on every mode change."""
@@ -343,4 +368,6 @@ class Waveform:
                 "active_mode": self.active_mode, "transmitting": self.transmitting,
                 "frequency_mhz": s.rf_mhz if s else None,
                 "slice_filter": f"{s.filter_lo} .. {s.filter_hi} Hz" if s and s.filter_lo else "",
+                "channel_mhz": (s.rf_mhz + self.engines[self.active_mode].channel_offset_hz() / 1e6)
+                if s and self.active_mode and hasattr(self.engines[self.active_mode], "channel_offset_hz") else None,
                 "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}

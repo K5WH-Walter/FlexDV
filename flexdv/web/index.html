@@ -244,7 +244,9 @@
         <label>Destination<input data-k="m17.rf.destination" maxlength="9"></label>
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
         <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label>Signal offset above slice (Hz)<input data-k="m17.rf.offset_hz" type="number" step="500" min="4500" max="5500"></label>
       </div>
+      <p class="hint" style="margin-top:10px"><b>Tune the slice 5 kHz below the M17 channel.</b> The radio only transmits one side of the waveform's signal, so FlexDV places M17 above the slice frequency. For a channel on 144.91000 MHz, tune the slice to 144.90500 MHz. The Status tab shows the exact channel frequency.</p>
     </div>
     <div data-show="m17:network">
       <div class="grid">
@@ -293,10 +295,8 @@
     <div class="kv" id="dg-kv"></div>
   </div>
   <div class="card">
-    <h2>Lab: which radio mode works for M17</h2>
-    <p class="hint">The same M17 modem is offered on four slice modes, each riding a different radio mode underneath: <b>M17</b> (DFM), <b>M17F</b> (FM), <b>M17N</b> (narrow FM) and <b>M17U</b> (DIGU, with FM done in software). Try receive and transmit in each one, and compare Frames OK and the transmitted width.</p>
-    <h2 style="margin-top:14px">Transmit test signal</h2>
-    <p class="hint">While this is on, keying up in any FlexDV mode sends the chosen test signal instead of M17. A 1 kHz tone on an FM-type mode should show sidebands every 1 kHz, as wide as the deviation. Set it back to Off and click Save when you're done.</p>
+    <h2>Transmit test signal</h2>
+    <p class="hint">While this is on, keying up in any FlexDV mode sends the chosen test signal instead of M17. With M17 selected, a 1 kHz tone should appear as a single carrier 1 kHz above the slice frequency (DIGU). Set it back to Off and click Save when you're done.</p>
     <div class="grid">
       <label>Test signal<select data-k="radio.tx_test"><option value="off">Off (normal)</option><option value="tone1k">1 kHz tone</option><option value="tone3k">3 kHz tone</option><option value="tone5k">5 kHz tone</option><option value="noise">Noise</option></select></label>
       <label>Test level (0.1 - 2.0)<input data-k="radio.tx_test_level" type="number" step="0.1" min="0.05" max="2"></label>
@@ -461,7 +461,7 @@ async function poll() {
     pn.className = "pill" + (String(s.network.state).startsWith("linked") || s.network.state === "connected" ? " on" : "");
     const pt = $("#p-tx"); pt.textContent = w.transmitting ? "TX" : "RX"; pt.className = "pill" + (w.transmitting ? " tx" : "");
     const act = (s.modes || []).find(m => m.mode === w.active_mode) || {};
-    const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"],
+    const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"], ["Digital channel", w.channel_mhz ? w.channel_mhz.toFixed(5) + " MHz (slice + offset)" : "-"],
                 ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];

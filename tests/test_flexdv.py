@@ -223,27 +223,29 @@ def test_waveform_m17_over_mock_radio(cfg):
         tx = np.concatenate(radio.received.get(ids["tx_stream_in_id"], [np.zeros(0)]))   # reply on the incoming id
         return radio, tx, eng
     radio, tx, eng = asyncio.run(go())
-    assert any("underlying_mode=DFM" in c for c in radio.commands)
-    assert "filt 0 -6000 6000" in radio.commands            # slice filter opened on mode select
-    assert not any("depth=8" in c for c in radio.commands)
+    assert any("underlying_mode=DIGU" in c for c in radio.commands)
+    assert "filt 0 200 10000" in radio.commands              # slice filter opened on mode select
+    assert "transmit set filter_low=100 filter_high=10000" in radio.commands   # global TX filter opened
+    assert any(c.startswith("transmit set filter_low=") and "10000" not in c for c in radio.commands)  # and restored
+    assert not any("depth=8" in c or "low_cut" in c or "high_cut" in c for c in radio.commands)
     assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
     assert len(tx) > 24000 and np.max(np.abs(tx)) > 0.1
 
-    # Feed what the Flex would have transmitted into a second receiver
+    # tx holds the I channel of what we sent: a real FM signal at +5 kHz, which is
+    # what a DIGU receiver hands back.  Decode it with a second engine.
     rx = M17Engine(WaveformContext(cfg))
     for i in range(0, len(tx), 180):
-        rx.demodulate(tx[i:i + 180])
+        rx.demodulate(rx.shape_rx(tx[i:i + 180]))
     assert rx.status.last_heard == "K5WH" and rx.status.last_heard_dest == "@ALL"
     assert len(rx.speaker) > 8000 * 3 * 0.8      # roughly a second of decoded audio at 24 kHz
-    assert 1.5 < np.max(np.abs(tx)) < 3.0        # +/-2.4 kHz deviation scale, not the old 0.16
+    assert 0.6 < np.max(np.abs(tx)) < 0.8        # constant-envelope FM at amplitude 0.7
 
-    # Same signal with inverted polarity, lower level and some noise: still decodes
+    # Weaker, with noise: still decodes
     rx2 = M17Engine(WaveformContext(cfg))
-    noisy = -0.3 * tx + 0.02 * np.random.default_rng(3).standard_normal(len(tx)).astype(np.float32)
+    noisy = 0.3 * tx + 0.02 * np.random.default_rng(3).standard_normal(len(tx)).astype(np.float32)
     for i in range(0, len(noisy), 180):
-        rx2.demodulate(noisy[i:i + 180])
-    assert rx2.status.last_heard == "K5WH" and rx2.diag["rx_polarity"] == "inverted"
-    assert rx2.diag["frames_ok"] >= 25
+        rx2.demodulate(rx2.shape_rx(noisy[i:i + 180]))
+    assert rx2.status.last_heard == "K5WH" and rx2.diag["frames_ok"] >= 25
 
 
 def test_tx_watchdog_unkeys_a_stuck_radio(cfg):
@@ -268,23 +270,33 @@ def test_tx_watchdog_unkeys_a_stuck_radio(cfg):
     assert "xmit 0" in cmds and not transmitting
 
 
-def test_m17_over_digu_software_fm_loopback(cfg):
-    """M17U: modem baseband -> software FM on a 6 kHz subcarrier -> back."""
-    from flexdv.modes.m17 import M17OverDIGU
-    tx = M17OverDIGU(WaveformContext(cfg))
+def test_m17_tx_is_complex_fm_below_zero(cfg):
+    """TX I/Q must be a negative-frequency FM signal (DIGU mirrors -f to slice + f)."""
+    tx = M17Engine(WaveformContext(cfg))
     tx.start_tx()
     t = np.arange(160) / 8000
     for k in range(25):
         tx.encode_voice(0.3 * np.sin(2 * np.pi * 500 * (t + k * 0.02)))
     tx.end_tx()
-    audio = np.concatenate([tx.tx_packet(np.zeros(180)) for _ in range(int(len(tx.modulator) / 180) + 2)])
-    spec = np.abs(np.fft.rfft(audio)); f = np.fft.rfftfreq(len(audio), 1 / 24000)
-    assert 3000 < f[np.argmax(spec)] < 9000                  # energy sits around the subcarrier
-    rx = M17OverDIGU(WaveformContext(cfg))
-    noisy = audio + 0.01 * np.random.default_rng(5).standard_normal(len(audio)).astype(np.float32)
-    for i in range(0, len(noisy), 180):
-        rx.demodulate(rx.shape_rx(noisy[i:i + 180]))
-    assert rx.status.last_heard == "K5WH" and rx.diag["frames_ok"] >= 8
+    iq = np.concatenate([tx.tx_packet(np.zeros(180)) for _ in range(int(len(tx.modulator) / 180) + 2)])
+    assert np.iscomplexobj(iq)
+    spec = np.abs(np.fft.fft(iq)) ** 2
+    f = np.fft.fftfreq(len(iq), 1 / 24000)
+    neg = spec[(f < -500) & (f > -10000)].sum()
+    pos = spec[(f > 500) & (f < 10000)].sum()
+    assert neg > 100 * pos                                   # all energy on the negative side
+    centroid = -np.sum(f[f < 0] * spec[f < 0]) / spec[f < 0].sum()
+    assert 4000 < centroid < 6000                            # centred on the 5 kHz offset
+
+
+def test_vita_iq_packing():
+    from flexdv.flex import vita
+    z = np.array([0.5 + 0.25j, -0.5 - 0.75j], dtype=np.complex64)
+    pkt = vita.AudioPacketizer(0x81000005).build(z)
+    words = np.frombuffer(pkt[vita.HEADER_SIZE:], dtype=">f4")
+    assert list(words) == [0.5, 0.25, -0.5, -0.75]
+    r = vita.AudioPacketizer(1).build(np.array([0.1, -0.2], dtype=np.float32))
+    assert np.allclose(np.frombuffer(r[vita.HEADER_SIZE:], dtype=">f4"), [0.1, 0.1, -0.2, -0.2])
 
 
 def test_tx_test_tone(cfg):

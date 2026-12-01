@@ -159,6 +159,15 @@ class FmSubcarrier:
         self.tx_phase = float(ph[-1] % (2 * np.pi)) if len(ph) else self.tx_phase
         return (self.amp * np.cos(ph)).astype(np.float32)
 
+    def modulate_iq(self, v: np.ndarray) -> np.ndarray:
+        """Complex FM at -fc.  On a DIGU waveform the radio transmits only the
+        negative half of the baseband and mirrors it, so this lands on the air at
+        slice frequency + fc as an upright FM signal (M0LTE.Flex measurements)."""
+        inc = 2 * np.pi * (self.fc + self.k * np.asarray(v, dtype=np.float64)) / self.fs
+        ph = self.tx_phase + np.cumsum(inc)
+        self.tx_phase = float(ph[-1] % (2 * np.pi)) if len(ph) else self.tx_phase
+        return (self.amp * np.exp(-1j * ph)).astype(np.complex64)
+
     def demodulate(self, x: np.ndarray) -> np.ndarray:
         n = self.rx_n + np.arange(len(x))
         self.rx_n += len(x)

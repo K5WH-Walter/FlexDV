@@ -25,6 +25,7 @@ log = logging.getLogger("flexdv.ambe")
 
 class AmbeEngine(ModeEngine):
     profile = ""
+    underlying = "DIGU"            # same software-FM-over-I/Q plan as M17 (Phase 2)
 
     def __init__(self, ctx):
         super().__init__(ctx)

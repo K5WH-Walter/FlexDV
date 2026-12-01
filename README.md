@@ -39,6 +39,22 @@ These parts are built and covered by tests:
 M17 passes an end-to-end test against a simulated radio. Mic audio is turned into
 M17 RF baseband, then a second receiver decodes it back to the callsign and voice.
 
+## How the radio side works (v0.2.0)
+
+Measurements on a FLEX-8000 (and M0LTE's on a FLEX-6500) showed:
+- Waveform streams are **complex I/Q at 24 kSPS**, not stereo audio.
+- The radio transmits only the negative half of the waveform's baseband. On a DIGU
+  waveform, it lands at slice + f.
+- The waveform's `tx_filter` has no effect. The radio's **global transmit filter**
+  (default about 3 kHz) sets the transmit width, up to about 10 kHz.
+
+So FlexDV registers its modes on **DIGU** and does the FM itself. Each signal
+is generated as complex FM at -5 kHz and demodulated in software. While a FlexDV mode is
+selected, the transmit filter opens to 100-10000 Hz, then goes back to your setting.
+
+**Tune the slice 5 kHz below the digital channel.** The Status tab shows the
+channel frequency.
+
 ## Install on a FLEX-8000 / Aurora
 
 1. Download `flexdv-waveform-<version>.tar.gz` from Releases. **Don't unzip it.**

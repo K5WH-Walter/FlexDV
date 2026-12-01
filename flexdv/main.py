@@ -103,10 +103,8 @@ class App:
     def _engines(self):
         engines = []
         try:
-            from .modes.m17 import LAB_VARIANTS, M17Engine
+            from .modes.m17 import M17Engine
             engines.append(M17Engine(self.ctx))
-            if self.config.get("radio", "lab_modes", default=True):
-                engines += [cls(self.ctx) for cls in LAB_VARIANTS]
         except OSError as e:          # libm17 / libcodec2 missing
             log.error("M17 disabled: %s", e)
         engines += [cls(self.ctx) for cls in AMBE_ENGINES]

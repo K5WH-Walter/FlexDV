@@ -20,10 +20,19 @@ log = logging.getLogger("flexdv.m17")
 
 
 class M17Engine(ModeEngine):
+    """M17 over a DIGU slice with the FM done in software.
+
+    The waveform streams are complex I/Q at 24 kSPS.  The M17 FM signal is
+    generated (and demodulated) here on an offset of `m17.rf.offset_hz`
+    (default 5 kHz) above the slice frequency, so it fits inside the radio's
+    one-sided ~10 kHz transmit passband.  Tune the slice that far BELOW the
+    M17 channel.
+    """
     short, name, config_key = "M17", "M17", "m17"
+    underlying = "DIGU"
     symbol_rate = 4800
-    rx_filter = (-6000, 6000)       # 9 kHz occupied bandwidth
-    tx_filter = (0, 6000)
+    rx_filter = (200, 10000)        # slice filter: covers channel at +5 kHz +/- 4.5 kHz
+    tx_filter = (100, 10000)        # radio's global transmit filter while M17 is selected
     needs_ambe = False
 
     def __init__(self, ctx):
@@ -41,6 +50,9 @@ class M17Engine(ModeEngine):
                        for pol in (False, True)}
         self.diag.update({"sync_hits": 0, "lsf_ok": 0, "lsf_bad": 0, "frames_ok": 0, "frames_bad": 0,
                           "best_sync": 0.0, "rx_polarity": "?", "tx_level": self.mod.level})
+        from ..dsp import FmSubcarrier
+        self.fm = FmSubcarrier(fc=float(ctx.config.get("m17", "rf", "offset_hz", default=5000)),
+                               hz_per_unit=1600.0, amp=0.7)
         self._half: bytes | None = None
         self._fn = 0
         self._lsf = None
@@ -156,32 +168,12 @@ class M17Engine(ModeEngine):
         if fn & 0x8000:
             self.status.state = "idle"
 
-
-# ---- Lab variants: the same M17 modem over different radio modes -------------
-class M17OverFM(M17Engine):
-    short, name, underlying = "M17F", "M17 (lab: FM)", "FM"
-
-
-class M17OverNFM(M17Engine):
-    short, name, underlying = "M17N", "M17 (lab: NFM)", "NFM"
-
-
-class M17OverDIGU(M17Engine):
-    """FM done in software on a 6 kHz audio subcarrier inside a DIGU passband."""
-    short, name, underlying = "M17U", "M17 (lab: DIGU + software FM)", "DIGU"
-    rx_filter = (500, 11500)
-    tx_filter = (500, 11500)
-
-    def __init__(self, ctx):
-        from ..dsp import FmSubcarrier
-        super().__init__(ctx)
-        self.fm = FmSubcarrier()
-
+    # ---- software FM on the DIGU I/Q stream --------------------------------
     def shape_tx(self, baseband):
-        return self.fm.modulate(baseband) if len(baseband) else baseband
+        return self.fm.modulate_iq(baseband) if len(baseband) else baseband
 
     def shape_rx(self, audio):
         return self.fm.demodulate(audio)
 
-
-LAB_VARIANTS = [M17OverFM, M17OverNFM, M17OverDIGU]
+    def channel_offset_hz(self) -> float:
+        return self.fm.fc

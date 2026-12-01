@@ -30,7 +30,6 @@ DEFAULTS: dict[str, Any] = {
         "tx_level_db": 0.0,
         "rx_invert": False,        # flip if your DFM receive polarity is reversed
         "tx_invert": False,
-        "lab_modes": True,         # also register M17F / M17N / M17U for testing
         "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
         "tx_test_level": 0.5,
     },
@@ -43,7 +42,6 @@ DEFAULTS: dict[str, Any] = {
     },
     "modes": {
         "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "M17": True,
-        "M17F": True, "M17N": True, "M17U": True,
     },
     "dmr": {
         "operation": "rf",         # rf | network
@@ -111,6 +109,7 @@ DEFAULTS: dict[str, Any] = {
         "rf": {
             "destination": "@ALL",  # @ALL broadcast, a callsign, or "M17-XXX C"
             "can": 0,               # channel access number 0-15
+            "offset_hz": 5000,      # M17 signal sits this far above the slice frequency
             "repeater_offset_khz": 0,
         },
         "reflectors": [
