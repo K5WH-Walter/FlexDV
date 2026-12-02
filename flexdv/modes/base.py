@@ -71,6 +71,7 @@ class ModeEngine:
         self.diag = {"rx_packets": 0, "tx_packets": 0, "rx_rms": 0.0, "tx_peak": 0.0,
                      "rx_packet_len": 0, "rx_zero_tail": 0}
         self.capture = None            # list of arrays while a diagnostic capture runs
+        self._gate = None              # VoiceGate, quiets vocoder noise in speech pauses
         self.external_rx = False       # True while receive comes from DAX IQ, not the waveform stream
 
     # ---- lifecycle (called by the waveform core) ---------------------
@@ -252,7 +253,12 @@ class ModeEngine:
     # ---- helpers for subclasses --------------------------------------
     def play_voice(self, pcm8k: np.ndarray) -> None:
         gain = 10 ** (self.ctx.config.get("radio", "rx_volume_db", default=0.0) / 20)
-        self.speaker.write(self._interp(np.asarray(pcm8k, dtype=np.float32)) * gain)
+        if self._gate is None:
+            from ..dsp import VoiceGate
+            self._gate = VoiceGate()
+        self._gate.depth_db = float(self.ctx.config.get("radio", "rx_pause_reduction_db", default=20.0))
+        pcm = self._gate(np.asarray(pcm8k, dtype=np.float32))
+        self.speaker.write(self._interp(pcm) * gain)
 
     def heard(self, src: str, dst: str = "", quality: float | None = None) -> None:
         if src and src != self.status.last_heard:

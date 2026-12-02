@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     "radio": {
         "address": "",             # blank = auto-discover over the LAN
         "rx_volume_db": 0.0,
+        "rx_pause_reduction_db": 20.0,  # quiet vocoder background noise between words; 0 = off
         "tx_level_db": 0.0,
         "rx_invert": False,        # flip if your DFM receive polarity is reversed
         "tx_invert": False,

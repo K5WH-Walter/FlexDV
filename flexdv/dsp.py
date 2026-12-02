@@ -179,3 +179,63 @@ class FmSubcarrier:
         self.prev = y[-1] if len(y) else self.prev
         f = np.angle(y * np.conj(prev)) * self.fs / (2 * np.pi)
         return (f / self.k).astype(np.float32)
+
+
+class VoiceGate:
+    """Turns decoded audio down during speech pauses.
+
+    Low-rate vocoders (Codec2, AMBE) render the far end's background noise as
+    a warbling "washing machine" sound between words. Each 20 ms block is
+    compared with a peak tracker of recent speech level; blocks more than
+    `open_below_db` under it are pauses. After a short hangover (so word
+    endings and quiet syllables are kept) the gain glides down to
+    -`depth_db`, and it snaps back the moment speech returns. Not a hard
+    mute, so pauses sound quiet rather than chopped.
+    """
+
+    BLOCK = 160                 # 20 ms at 8 kHz
+
+    def __init__(self, depth_db: float = 20.0, open_below_db: float = 18.0,
+                 hang_ms: float = 200.0, release_ms: float = 80.0):
+        self.depth_db = depth_db
+        self.open_below_db = open_below_db
+        self.hang = max(1, int(hang_ms / 20))
+        self.release_blocks = max(1.0, release_ms / 20)
+        self.reset()
+
+    def reset(self) -> None:
+        self.ref_db = -200.0       # speech peak tracker
+        self.floor_db = 0.0        # background-noise tracker (lower envelope)
+        self.atten_db = 0.0        # current attenuation
+        self.quiet = 0             # blocks since speech
+        self._last = 0.0
+
+    def __call__(self, pcm: np.ndarray) -> np.ndarray:
+        import time
+        now = time.monotonic()
+        if now - self._last > 0.6:           # new over: forget the last talker's level
+            self.reset()
+        self._last = now
+        if self.depth_db <= 0:
+            return pcm
+        out = np.asarray(pcm, dtype=np.float32).copy()
+        for i in range(0, len(out), self.BLOCK):
+            blk = out[i:i + self.BLOCK]
+            lvl = 10 * np.log10(float(np.mean(blk ** 2)) + 1e-12)
+            # peak tracker: jumps up, decays ~1 dB/s
+            self.ref_db = max(lvl, self.ref_db - 0.02)
+            # noise floor: follows dips at once, creeps up ~5 dB/s
+            self.floor_db = min(lvl, self.floor_db + 0.1)
+            if lvl > self.ref_db - self.open_below_db and (lvl > self.floor_db + 10.0 or lvl > self.ref_db - 6.0):
+                self.quiet = 0
+            else:
+                self.quiet += 1
+            start = self.atten_db
+            if self.quiet == 0:
+                self.atten_db = 0.0
+            elif self.quiet > self.hang:
+                self.atten_db = min(self.depth_db, self.atten_db + self.depth_db / self.release_blocks)
+            # ramp across the block to avoid clicks
+            g0, g1 = 10 ** (-start / 20), 10 ** (-self.atten_db / 20)
+            blk *= np.linspace(g0, g1, len(blk), dtype=np.float32)
+        return out

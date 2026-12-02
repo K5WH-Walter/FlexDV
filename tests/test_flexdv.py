@@ -510,3 +510,19 @@ def test_m17_callsign_plausibility():
         assert plausible_call(good), good
     for bad in ("/P/XNO/DU", "XQVSDHLAM", "", "AB"):
         assert not plausible_call(bad), bad
+
+
+def test_voice_gate_quiets_pauses_not_speech():
+    import numpy as np
+    from flexdv.dsp import VoiceGate
+    rng = np.random.default_rng(1)
+    t = np.arange(8000) / 8000
+    speech = 0.1 * np.sin(2 * np.pi * 300 * t).astype(np.float32)
+    pause = (0.003 * rng.standard_normal(16000)).astype(np.float32)
+    x = np.concatenate([speech, pause, speech])
+    g = VoiceGate(depth_db=20)
+    y = np.concatenate([g(x[i:i + 320]) for i in range(0, len(x), 320)])
+    rms = lambda a: float(np.sqrt(np.mean(a ** 2)))
+    assert abs(rms(y[:8000]) / rms(x[:8000]) - 1) < 0.01            # speech untouched
+    assert rms(y[12000:24000]) < 0.15 * rms(x[12000:24000])           # pause ~20 dB down
+    assert rms(y[-6000:]) > 0.95 * rms(x[-6000:])                     # reopens on speech

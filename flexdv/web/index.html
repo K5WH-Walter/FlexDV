@@ -284,10 +284,11 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint">DAX IQ receive is experimental and off by default: on the FLEX-8000 the radio created the stream but sent no data. To try it, choose DAX IQ on the M17 tab and set the DAX IQ channel below on the slice's panadapter in SmartSDR. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
+    <p class="hint">DAX IQ receive is experimental and off by default: on the FLEX-8000 the radio created the stream but sent no data. To try it, choose DAX IQ on the M17 tab and set the DAX IQ channel below on the slice's panadapter in SmartSDR. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you. Quiet pauses turns down the far station's background noise between words; raise it for quieter pauses, or set 0 to hear everything.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
+      <label title="Turns down the far station's background noise between words (the 'washing machine' sound). 0 = off.">Quiet pauses (dB, 0 = off)<input data-k="radio.rx_pause_reduction_db" type="number" step="1" min="0" max="40"></label>
       <label>TX level (dB)<input data-k="radio.tx_level_db" type="number" step="0.5"></label>
       <label>DAX IQ channel for receive<select data-k="radio.daxiq_channel"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
       <label>DAX IQ rate (kSPS)<select data-k="radio.daxiq_rate"><option value="24">24</option><option value="48">48</option><option value="96">96</option><option value="192">192</option></select></label>
