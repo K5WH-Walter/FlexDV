@@ -210,9 +210,12 @@ class VoiceGate:
 
     def reset(self) -> None:
         self.ref_db = self.START_REF_DB   # speech peak tracker
-        self.floor_db = 0.0        # background-noise tracker (lower envelope)
+        self.floor_db: float | None = None   # background-noise tracker
+        self._pw: list[float] = []  # last three block powers
         self.atten_db = 0.0        # current attenuation
         self.quiet = 0             # blocks since speech
+        self.run = 0               # consecutive speech blocks
+        self._hold = self.hang
         self._last = 0.0
 
     def __call__(self, pcm: np.ndarray) -> np.ndarray:
@@ -226,19 +229,36 @@ class VoiceGate:
         out = np.asarray(pcm, dtype=np.float32).copy()
         for i in range(0, len(out), self.BLOCK):
             blk = out[i:i + self.BLOCK]
-            lvl = 10 * np.log10(float(np.mean(blk ** 2)) + 1e-12)
-            # peak tracker: jumps up, decays ~1 dB/s
-            self.ref_db = max(lvl, self.ref_db - 0.02)
-            # noise floor: follows dips at once, creeps up ~5 dB/s
-            self.floor_db = min(lvl, self.floor_db + 0.1)
-            if lvl > self.ref_db - self.open_below_db and (lvl > self.floor_db + 10.0 or lvl > self.ref_db - 6.0):
-                self.quiet = 0
+            # judge on a 60 ms average: syllables last longer than that,
+            # the vocoder's noise bursts do not
+            self._pw.append(float(np.mean(blk ** 2)))
+            del self._pw[:-3]
+            lvl = 10 * np.log10(sum(self._pw) / len(self._pw) + 1e-12)
+            # background level: drops quickly, rises ~5 dB/s
+            if self.floor_db is None:
+                self.floor_db = lvl
+            elif lvl < self.floor_db:
+                self.floor_db += 0.5 * (lvl - self.floor_db)
             else:
+                self.floor_db += 0.1
+            speech = lvl > self.ref_db - self.open_below_db and (
+                lvl > self.floor_db + 9.0 or lvl > self.ref_db - 6.0)
+            # peak tracker: jumps up at once; decays ~1 dB/s only during
+            # speech and holds through pauses, so a long pause can never
+            # drag it down to the background-noise level
+            self.ref_db = max(lvl, self.ref_db - (0.02 if speech else 0.0))
+            if speech:
+                self.quiet = 0
+                self.run += 1
+            else:
+                if self.quiet == 0:   # speech just ended: hold open only after a real syllable
+                    self._hold = self.hang if self.run >= 4 else 1
                 self.quiet += 1
+                self.run = 0
             start = self.atten_db
             if self.quiet == 0:
                 self.atten_db = 0.0
-            elif self.quiet > self.hang:
+            elif self.quiet > self._hold:
                 self.atten_db = min(self.depth_db, self.atten_db + self.depth_db / self.release_blocks)
             # ramp across the block to avoid clicks
             g0, g1 = 10 ** (-start / 20), 10 ** (-self.atten_db / 20)

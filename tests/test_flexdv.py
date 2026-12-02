@@ -551,3 +551,23 @@ def test_voice_gate_survives_dropout_in_pause(monkeypatch):
     g.reset()
     out = [g(noise()) for _ in range(25)]
     assert float(np.sqrt(np.mean(np.concatenate(out[-10:]) ** 2))) < 0.003 * 0.05
+
+
+def test_voice_gate_holds_through_long_pause(monkeypatch):
+    """Background noise ~22 dB under speech must stay quiet for 20 s of pause."""
+    import time as _t
+    import numpy as np
+    from flexdv.dsp import VoiceGate
+    clock = [0.0]
+    monkeypatch.setattr(_t, "monotonic", lambda: clock[0])
+    rng = np.random.default_rng(5)
+    def blk(db):
+        return (10 ** (db / 20) * np.sqrt(2) * np.sin(2 * np.pi * rng.uniform(200, 900) * np.arange(320) / 8000)).astype(np.float32)
+    g = VoiceGate(depth_db=30)
+    for _ in range(75):
+        clock[0] += 0.04; g(blk(rng.uniform(-30, -18)))
+    out = []
+    for _ in range(500):
+        clock[0] += 0.04; out.append(g(blk(-42 + rng.uniform(-4, 4))))
+    late = np.concatenate(out[-100:])
+    assert 10 * np.log10(np.mean(late ** 2)) < -42 - 25
