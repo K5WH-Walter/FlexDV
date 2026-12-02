@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import time
 
 import numpy as np
@@ -23,6 +24,15 @@ log = logging.getLogger("flexdv.m17")
 # v0.3.5/0.3.6 muted frames above 0.9/1.25 M: off the air that silenced ~14% of
 # usable frames ("broken up"), so borderline frames are played again (as v0.3.4).
 ACCEPT_METRIC = 1_400_000
+# measured: good LSFs <= 2.2e6 at heavy noise, noise-only LSFs >= 2.27e6
+LSF_ACCEPT_METRIC = 2_000_000
+_CALL_RE = re.compile(r"^(?=[A-Z0-9/-]*[0-9])(?=[A-Z0-9/-]*[A-Z])[A-Z0-9]{1,3}/?[A-Z0-9]{2,7}(?:[-/ ][A-Z0-9]{1,3})?$")
+
+
+def plausible_call(cs: str) -> bool:
+    """Amateur callsign shape: letters and at least one digit, optional /P, -SSID or module."""
+    cs = cs.strip().upper()
+    return 3 <= len(cs) <= 9 and bool(_CALL_RE.match(cs))
 # A frame lost in the middle of a transmission is concealed by replaying the
 # previous 40 ms at half level, if the last good frame was this recent (s).
 CONCEAL_WINDOW = 0.25
@@ -136,7 +146,9 @@ class M17Engine(ModeEngine):
                 d["best_sync"] = max(0.99 * d["best_sync"], fr.score)
                 if fr.sync == m17lib.SYNC_LSF:
                     lsf, err = m17lib.decode_lsf(fr.payload)
-                    if fr.score < 0.85 or not m17lib.lsf_crc_ok(lsf):   # weak sync + lucky CRC = junk
+                    # weak sync, poor Viterbi path or an unlikely callsign = lucky CRC on noise
+                    if (fr.score < 0.85 or err > LSF_ACCEPT_METRIC or not m17lib.lsf_crc_ok(lsf)
+                            or not plausible_call(m17lib.callsign(lsf.src))):
                         d["lsf_bad"] += 1
                         continue
                     d["lsf_ok"] += 1
@@ -184,7 +196,7 @@ class M17Engine(ModeEngine):
         self._rx_lich[cnt] = lich
         if len(self._rx_lich) == 6:
             lsf = m17lib.LSF.from_bytes(b"".join(self._rx_lich[i] for i in range(6)))
-            if m17lib.lsf_crc_ok(lsf):
+            if m17lib.lsf_crc_ok(lsf) and plausible_call(m17lib.callsign(lsf.src)):
                 self._rx_lsf_ok = True
                 self.heard(m17lib.callsign(lsf.src), m17lib.callsign(lsf.dst))
             self._rx_lich.clear()

@@ -48,7 +48,9 @@ class FskDemodulator:
     """Finds frames that start with one of `syncs` and carry `payload_syms` symbols."""
 
     def __init__(self, taps: np.ndarray, sps: int, syncs: dict[int, np.ndarray],
-                 payload_syms: int, threshold: float = 0.80, invert: bool = False):
+                 payload_syms: int, threshold: float = 0.80, invert: bool = False,
+                 frac: bool = True, dd: bool = True):
+        self.frac, self.dd = frac, dd
         self.fir = StreamingFIR(taps)
         self.sps = sps
         self.syncs = syncs                      # word -> 8..24 sync symbols
@@ -73,6 +75,20 @@ class FskDemodulator:
         denom = np.sum((seg - seg.mean()) ** 2) + 1e-12
         r2 = 1 - np.sum(resid ** 2) / denom
         return float(g), float(off), float(r2)
+
+    def _frac_offset(self, start: int, ref: np.ndarray) -> float:
+        sl, sps = self.sync_len, self.sps
+        if start < 1 or start + 1 + sl * sps > len(self.buf):
+            return 0.0
+        c = []
+        for k in (-1, 0, 1):
+            seg = self.buf[start + k:start + k + sl * sps:sps]
+            seg = seg - seg.mean()
+            c.append(float(seg @ ref) / (np.linalg.norm(seg) + 1e-12))
+        den = c[0] - 2 * c[1] + c[2]
+        if den >= 0:
+            return 0.0
+        return float(np.clip(0.5 * (c[0] - c[2]) / den, -0.5, 0.5))
 
     def process(self, disc: np.ndarray) -> list[Frame]:
         self.buf = np.concatenate([self.buf, self.fir(disc)])
@@ -119,8 +135,24 @@ class FskDemodulator:
                 # average with previous frames: 8 sync symbols alone are a noisy estimate
                 g, off = 0.75 * self._g + 0.25 * g, 0.75 * self._off + 0.25 * off
             self._g, self._off = g, off
-            pls = self.buf[start + sl * sps:start + self.frame_samples:sps][:self.payload]
+            idx = np.arange(start + sl * sps, start + self.frame_samples, sps)[:self.payload].astype(np.float64)
+            if self.frac:
+                # sub-sample timing from a parabola through the sync correlation
+                # at start-1, start, start+1, then linear interpolation
+                mu = self._frac_offset(start, ref)
+                idx = np.clip(idx + mu, 0, len(self.buf) - 2)
+                i0 = np.floor(idx).astype(int)
+                fr = idx - i0
+                pls = self.buf[i0] * (1 - fr) + self.buf[i0 + 1] * fr
+            else:
+                pls = self.buf[idx.astype(int)]
             sym = pol * (pls - off) / (g if abs(g) > 1e-9 else 1.0)
+            if self.dd:
+                # decision-directed refit of gain/offset over the whole payload
+                dec = np.clip(2 * np.round((sym + 3) / 2) - 3, -3, 3)
+                g2, off2, _ = self._fit(pls, pol * dec)
+                if g2 * g > 0 and 0.5 < g2 / g < 2.0:
+                    sym = pol * (pls - off2) / g2
             frames.append(Frame(word, sym.astype(np.float32), rho))
             # the next frame should start exactly one frame later
             keep = start + self.frame_samples - 2

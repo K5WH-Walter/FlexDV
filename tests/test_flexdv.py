@@ -502,3 +502,11 @@ def test_old_saved_daxiq_choice_is_migrated(tmp_path):
     assert json.loads(p.read_text())["config_version"] == 2
     c.update({"m17": {"rf": {"rx_source": "daxiq"}}})          # a deliberate choice afterwards sticks
     assert Config(p).get("m17", "rf", "rx_source") == "daxiq"
+
+
+def test_m17_callsign_plausibility():
+    from flexdv.modes.m17 import plausible_call
+    for good in ("K5WH", "N0CALL", "K5WH/P", "VK2ABC", "M17-USA"):
+        assert plausible_call(good), good
+    for bad in ("/P/XNO/DU", "XQVSDHLAM", "", "AB"):
+        assert not plausible_call(bad), bad
