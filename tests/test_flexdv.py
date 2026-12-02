@@ -429,3 +429,24 @@ def test_slow_stream_create_opens_exactly_one_stream(cfg):
         return radio.commands, running
     cmds, running = asyncio.run(go())
     assert sum(c.startswith("stream create") for c in cmds) == 1 and running
+
+
+def test_udpport_first_and_silent_daxiq_is_dropped(cfg):
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = M17Engine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=441.350000 pan=0x40000000 in_use=1")
+        radio.status("display pan 0x40000000 center=441.355000 daxiq_channel=4")
+        await asyncio.sleep(10.0)                      # the mock never sends DAX IQ
+        state = (eng.external_rx, wf.daxiq, wf.describe()["daxiq_note"])
+        await wf.stop()
+        return radio.commands, state
+    cmds, (ext, rx, note) = asyncio.run(go())
+    first_wf = next(i for i, c in enumerate(cmds) if c.startswith("waveform create"))
+    assert cmds.index(f"client udpport {cmds[cmds.index(next(c for c in cmds if c.startswith('client udpport')))].split()[-1]}") < first_wf
+    assert "stream remove 0x20000004" in cmds and not ext and rx is None and "no data" in note
+    assert sum(c.startswith("stream create") for c in cmds) == 1

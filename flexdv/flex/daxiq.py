@@ -117,6 +117,7 @@ class DaxIqReceiver:
         self._t0 = None
         self.measured_rate = 0
         self.level = 0.0
+        self.started_at = 0.0
 
     async def _cmd(self, cmd: str, timeout: float = 5.0) -> tuple[int, str]:
         code, msg = await self.api.command(cmd, timeout=timeout)
@@ -126,7 +127,6 @@ class DaxIqReceiver:
 
     async def start(self, udp_port: int, want_rate_hz: int) -> bool:
         self.state = "starting"
-        await self._cmd(f"client udpport {udp_port}")
         # The FLEX-8000 has taken >5 s to answer this; v0.3.2 gave up, retried and
         # ended up with two streams.  Wait long enough, and never retry while pending.
         code, msg = await self._cmd(f"stream create type=dax_iq daxiq_channel={self.channel}", timeout=20.0)
@@ -136,6 +136,7 @@ class DaxIqReceiver:
             return False
         self.stream_id = sid
         self.state = "running"
+        self.started_at = time.monotonic()
         log.info("DAX IQ stream 0x%08X open on channel %d", sid, self.channel)
         # the radio may answer slowly; the rate is confirmed by stream status or measurement
         code, _ = await self._cmd(f"stream set 0x{sid:08X} daxiq_rate={want_rate_hz}")

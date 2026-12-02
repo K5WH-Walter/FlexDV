@@ -98,6 +98,7 @@ class Waveform:
         self.raw_capture: list | None = None     # lab: raw datagrams, both directions
         self.daxiq = None                        # DaxIqReceiver while a mode receives via DAX IQ
         self._daxiq_starting = False
+        self._daxiq_disabled = False
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -117,6 +118,11 @@ class Waveform:
         self.udp_port = transport.get_extra_info("sockname")[1]
         await self.api.connect()
         log.info("connected to radio %s (API %s, handle %08x)", self.radio_ip, self.api.version, self.api.handle or 0)
+        # Tell the radio our UDP port first, before anything that streams
+        # (standard client bring-up; DAX IQ needs it).  v0.3.3 sent it only when
+        # DAX IQ started, it timed out, and the radio never sent a DAX IQ packet.
+        code, msg = await self.api.command(f"client udpport {self.udp_port}", timeout=10)
+        log.info("client udpport %d: %s", self.udp_port, "ok" if not code else f"{code:08x} {msg}")
         enabled = self.ctx.config.get("modes", default={})
         for short, engine in self.engines.items():
             if enabled.get(short, True):
@@ -286,9 +292,7 @@ class Waveform:
             eng = self.engines[mode]
             eng.activate()
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
-            asyncio.ensure_future(self._set_slice_filter(sid, eng))
-            asyncio.ensure_future(self._open_txfilter(eng))
-            self._daxiq_check()
+            asyncio.ensure_future(self._mode_setup(sid, eng))
             if eng.network_mode:
                 asyncio.ensure_future(self._hold_rfpower())
             if self.ctx.net:
@@ -300,6 +304,14 @@ class Waveform:
         off = eng.channel_offset_hz() if eng is not None and hasattr(eng, "channel_offset_hz") else 0.0
         return (s.rf_mhz if s else 0.0) + off / 1e6
 
+    async def _mode_setup(self, sid: int, eng) -> None:
+        """One command at a time: v0.3.3 sent filter, TX filter and DAX IQ together
+        on mode select and the radio answered none of them within 5 s."""
+        await self._set_slice_filter(sid, eng)
+        await self._open_txfilter(eng)
+        if self.active_mode == eng.short:
+            self._daxiq_check()
+
     # ---- DAX IQ receive --------------------------------------------------
     def _daxiq_check(self) -> None:
         """Open/close/retune DAX IQ to follow the active slice and its panadapter."""
@@ -309,12 +321,12 @@ class Waveform:
         s = self.slices.get(self.active_slice) if self.active_slice is not None else None
         pan = self.pans.get(s.pan) if s and s.pan else None
         assigned = bool(pan and pan.get("daxiq") == ch)
-        if want and assigned and self.daxiq is None and not self._daxiq_starting:
+        if want and assigned and self.daxiq is None and not self._daxiq_starting and not self._daxiq_disabled:
             self._daxiq_starting = True
             asyncio.ensure_future(self._start_daxiq(eng))
         elif self.daxiq is not None and (not want or not assigned):
             asyncio.ensure_future(self._stop_daxiq())
-        if want:
+        if want and not self._daxiq_disabled:
             if not assigned:
                 self.daxiq_note = (f"In SmartSDR, set DAX IQ channel {ch} on the panadapter that shows "
                                    f"slice {self.active_slice}.")
@@ -326,7 +338,7 @@ class Waveform:
                                    f"The digital channel is {off / 1000:+.1f} kHz from the panadapter centre, "
                                    f"outside the {rate // 1000} kS/s DAX IQ window. Centre the panadapter "
                                    f"on the slice, or raise the DAX IQ rate.")
-        else:
+        elif not self._daxiq_disabled:
             self.daxiq_note = ""
 
     async def _start_daxiq(self, eng) -> None:
@@ -425,9 +437,17 @@ class Waveform:
             eng.start_tx()
 
     async def _tx_watchdog(self) -> None:
-        """Never leave the radio stuck in transmit."""
+        """Never leave the radio stuck in transmit (and drop a silent DAX IQ stream)."""
         while True:
             await asyncio.sleep(0.5)
+            rx = self.daxiq
+            if rx is not None and rx.packets == 0 and rx.started_at and time.monotonic() - rx.started_at > 8:
+                log.warning("DAX IQ stream 0x%08X sent no packets in 8 s; closing it and using the waveform "
+                            "receive stream. (DAX IQ will not be retried until FlexDV restarts.)",
+                            rx.stream_id or 0)
+                self._daxiq_disabled = True
+                self.daxiq_note = "The radio created the DAX IQ stream but sent no data to FlexDV."
+                await self._stop_daxiq()
             if not self.transmitting or self.active_mode is None:
                 continue
             eng = self.engines[self.active_mode]
