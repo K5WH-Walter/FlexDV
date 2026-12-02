@@ -1,0 +1,274 @@
+"""System Fusion (YSF) DN mode over a DIGU slice: C4FM 4800 sym/s with the FM
+done in software (as M17 and D-STAR), AMBE+2 voice on the DVSI stick.
+
+RF TX: mic -> DV3000 (AMBE+2 2450, 49 bits) -> 5 frames per 100 ms YSF frame
+       -> C4FM (RRC 0.2, +-2.7/0.9 kHz) -> FM at +5 kHz -> XIT -5 kHz.
+RF RX: waveform stream -> FM discriminator -> 4FSK sync/frames -> FICH ->
+       header callsigns / DN voice -> DV3000 -> speaker.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+
+import numpy as np
+
+from . import ysflib as Y
+from .ambe_base import AmbeEngine
+from .fsk4 import FskDemodulator, FskModulator
+
+log = logging.getLogger("flexdv.ysf")
+
+HZ_PER_UNIT = 1800.0          # FskModulator level 1.5 -> outer symbols +-2.7 kHz (MMDVM YSF high deviation)
+SYNC_WORD = 0xD471C9634D
+FICH_ACCEPT = 60.0            # soft Viterbi metric (+CRC): good frames measured <= 62 at heavy noise, noise >= 67
+
+
+def rrc_taps(alpha: float = 0.2, sps: int = 5, span: int = 9) -> np.ndarray:
+    n = np.arange(-span * sps // 2, span * sps // 2 + 1) / sps
+    h = np.zeros(len(n))
+    for i, t in enumerate(n):
+        if abs(t) < 1e-9:
+            h[i] = 1 - alpha + 4 * alpha / np.pi
+        elif abs(abs(t) - 1 / (4 * alpha)) < 1e-9:
+            h[i] = alpha / np.sqrt(2) * ((1 + 2 / np.pi) * np.sin(np.pi / (4 * alpha))
+                                          + (1 - 2 / np.pi) * np.cos(np.pi / (4 * alpha)))
+        else:
+            h[i] = (np.sin(np.pi * t * (1 - alpha)) + 4 * alpha * t * np.cos(np.pi * t * (1 + alpha))) / \
+                   (np.pi * t * (1 - (4 * alpha * t) ** 2))
+    return (h / np.sqrt(np.sum(h ** 2))).astype(np.float32)
+
+
+RRC_02 = rrc_taps()
+
+
+class YsfEngine(AmbeEngine):
+    short, name, config_key, profile = "YSF", "System Fusion", "ysf", "YSF"
+    underlying = "DIGU"
+    symbol_rate = 4800
+    rx_filter = (200, 10000)
+    tx_filter = (100, 10000)
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        from ..dsp import FmSubcarrier
+        self.fm = FmSubcarrier(fc=float(self._rf("offset_hz", 5000)), hz_per_unit=HZ_PER_UNIT, amp=0.7)
+        sync = {SYNC_WORD: Y.SYNC_SYMBOLS_REF}
+        self.demods = {pol: FskDemodulator(RRC_02, 5, sync, Y.FRAME_SYMBOLS - Y.SYNC_SYMBOLS,
+                                           threshold=0.75, invert=pol) for pol in (False, True)}
+        self._pol: bool | None = None          # receive polarity once a FICH has decoded
+        self._pol_time = 0.0
+        self.mod = FskModulator(RRC_02, 5, level=1.5)
+        self._tx_ambe: list[bytes] = []
+        self._fn = 0
+        self._silence: bytes | None = None
+        self._rx_src = ""
+        self._over_frames = 0
+        self._decq: "queue.Queue" = queue.Queue(maxsize=200)
+        self._dec_thread: threading.Thread | None = None
+        self._dec_times: list[float] = []
+        self.diag.update({"fich_ok": 0, "fich_bad": 0, "headers_ok": 0, "voice_frames": 0, "late_entry": 0,
+                          "rx_polarity": "?", "ambe_missing": 0, "late_drops": 0})
+
+    def _rf(self, key, default=None):
+        return self.ctx.config.get("ysf", "rf", key, default=default)
+
+    def implemented(self) -> dict:
+        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": False}
+
+    # ---- transmit --------------------------------------------------------------
+    def _fich(self, fi: int, fn: int = 0) -> Y.Fich:
+        return Y.Fich(fi=fi, fn=fn, ft=6, dt=Y.DT_VD2, dgid=int(self._rf("dg_id_tx", 0) or 0) & 0x7F)
+
+    def tx_inverted(self) -> bool:
+        mode = str(self._rf("tx_polarity", "auto")).lower()
+        if mode in ("inverted", "normal"):
+            return mode == "inverted"
+        return bool(self._pol)
+
+    def on_tx_start(self) -> None:
+        if self.network_mode:
+            self.status.detail = "Fusion network transmit is not available yet"
+            return
+        me = self.ctx.callsign
+        self.mod = FskModulator(RRC_02, 5, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
+                                invert=self.tx_inverted())
+        self._tx_ambe, self._fn = [], 0
+        pre = max(24, int(float(self._rf("preamble_ms", 200)) * 1.2))        # bytes of 0x77, 1200/s
+        hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload("ALL", me))
+        self.modulator.write(self.mod(Y.bytes_to_symbols(b"\x77" * pre + hdr)))
+        self.status.detail = f"TX {me} -> ALL (DG-ID {self._rf('dg_id_tx', 0)})"
+        log.info("Fusion TX header %s -> ALL, DG-ID %s, polarity %s", me, self._rf("dg_id_tx", 0),
+                 "inverted" if self.tx_inverted() else "normal")
+
+    def _dch_for(self, fn: int) -> bytes:
+        rid = (str(self._rf("radio_id", "FLXDV")) + "     ")[:5]
+        return {0: Y.callsign("ALL"), 1: Y.callsign(self.ctx.callsign),
+                5: ("     " + rid).encode("ascii", "replace")}.get(fn, Y.callsign(""))
+
+    def _silence49(self) -> bytes:
+        if self._silence is None:
+            s = self._ambe("encode", np.zeros(160, dtype=np.float32))
+            if s is not None and len(s) == 7:
+                self._silence = s
+        return self._silence or bytes(7)
+
+    def encode_voice(self, pcm8k: np.ndarray) -> None:
+        if self.network_mode:
+            return
+        a = self._ambe("encode", pcm8k)
+        if a is None or len(a) != 7:
+            self.diag["ambe_missing"] += 1
+            a = self._silence49()
+        self._tx_ambe.append(a)
+        if len(self._tx_ambe) == 5:
+            self._send_vd2()
+
+    def _send_vd2(self) -> None:
+        ambe, self._tx_ambe = self._tx_ambe[:5], self._tx_ambe[5:]
+        f = Y.frame(self._fich(Y.FI_COMM, self._fn), Y.vd2_payload(self._dch_for(self._fn), ambe))
+        self.modulator.write(self.mod(Y.bytes_to_symbols(f)))
+        self._fn = (self._fn + 1) % 7
+
+    def on_tx_end(self) -> None:
+        if self.network_mode:
+            return
+        if self._tx_ambe:
+            self._tx_ambe += [self._silence49()] * (5 - len(self._tx_ambe))
+            self._send_vd2()
+        term = Y.frame(self._fich(Y.FI_TERM), Y.header_payload("ALL", self.ctx.callsign))
+        self.modulator.write(self.mod(Y.bytes_to_symbols(term)))
+        self.modulator.write(self.mod.flush())
+
+    # ---- receive ------------------------------------------------------------------
+    def demodulate(self, disc: np.ndarray) -> None:
+        if self.network_mode:
+            return
+        if self._pol is not None and time.monotonic() - self._pol_time > 10:
+            self._pol = None                       # no frames for a while: try both again
+        for pol, demod in self.demods.items():
+            if self._pol is not None and pol != self._pol:
+                continue
+            for fr in demod.process(disc):
+                self._frame(pol, fr.payload)
+
+    def _frame(self, pol: bool, sym: np.ndarray) -> None:
+        d = self.diag
+        soft = Y.symbols_to_soft_bits(sym)                 # 920 soft bits: FICH 200 + payload 720
+        fich, metric = Y.fich_decode(soft[:200])
+        if fich is None or metric > FICH_ACCEPT:
+            d["fich_bad"] += 1
+            return
+        d["fich_ok"] += 1
+        if self._pol != pol:
+            d["rx_polarity"] = "inverted" if pol else "normal"
+            log.info("Fusion station received with %s polarity", d["rx_polarity"])
+        self._pol, self._pol_time = pol, time.monotonic()
+        want = int(self._rf("dg_id_rx", 0) or 0)
+        if want and fich.dgid != want:
+            return
+        payload = soft[200:]
+        if fich.fi == Y.FI_HEADER:
+            calls, _ = Y.header_decode(payload)
+            d["headers_ok"] += 1
+            self._start_over(calls[1] if calls else "", calls[0] if calls else "", fich.dgid)
+        elif fich.fi == Y.FI_COMM and fich.dt == Y.DT_VD2:
+            if self.status.state != "rx":
+                d["late_entry"] += 1
+                self._start_over("", "", fich.dgid)
+            dch, ambe, _ = Y.vd2_decode(payload)
+            if dch is not None and fich.fn == 1 and not self._rx_src:
+                self._rx_src = dch.decode("ascii", "replace").strip()
+                if self._rx_src:
+                    self.heard(self._rx_src, f"DG-ID {fich.dgid}")
+            d["voice_frames"] += 1
+            self._over_frames += 1
+            self.status.signal_quality = 1.0
+            for a in ambe:
+                self._queue_decode(a)
+        elif fich.fi == Y.FI_TERM:
+            t = self._dec_times
+            log.info("Fusion over ended from %s: %d frames%s", self._rx_src or "?", self._over_frames,
+                     f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms" if t else "")
+            self.status.state = "idle"
+            self._over_frames, self._dec_times = 0, []
+            self.new_over()
+
+    def _start_over(self, src: str, dest: str, dgid: int) -> None:
+        self.status.state = "rx"
+        self._rx_src = src
+        self._over_frames = 0
+        self.new_over()
+        if src:
+            self.heard(src, dest or f"DG-ID {dgid}")
+            log.info("Fusion header: %s -> %s, DG-ID %d", src, dest, dgid)
+
+    # ---- AMBE decoding on its own thread (as D-STAR) ------------------------------------
+    MAX_DECODE_LAG = 0.3
+
+    def _queue_decode(self, ambe7: bytes) -> None:
+        if self._dec_thread is None or not self._dec_thread.is_alive():
+            self._dec_thread = threading.Thread(target=self._decoder, name="ysf-ambe-dec", daemon=True)
+            self._dec_thread.start()
+        try:
+            self._decq.put_nowait((time.monotonic(), ambe7))
+        except queue.Full:
+            self.diag["late_drops"] += 1
+
+    def _decoder(self) -> None:
+        while True:
+            queued, ambe = self._decq.get()
+            if time.monotonic() - queued > self.MAX_DECODE_LAG:
+                self.diag["late_drops"] += 1
+                continue
+            t0 = time.monotonic()
+            pcm = self._ambe("decode", ambe)
+            self._dec_times.append(time.monotonic() - t0)
+            if pcm is None:
+                self.diag["ambe_missing"] += 1
+                continue
+            self.play_voice(pcm)
+
+    def flush_decoder(self, timeout: float = 2.0) -> None:
+        end = time.monotonic() + timeout
+        while self._decq.qsize() and time.monotonic() < end:
+            time.sleep(0.01)
+        time.sleep(0.02)
+
+    def _ambe(self, op: str, arg):
+        dev = self._dev()
+        if dev is None:
+            return None
+        try:
+            return getattr(dev, op)(arg)
+        except OSError as e:
+            if time.monotonic() - getattr(self, "_ambe_fail", 0.0) > 5:
+                self._ambe_fail = time.monotonic()
+                log.warning("AMBE stick connection lost (%s); searching again", e)
+                self.ctx.ambe.reset()
+                self.on_activate()
+            return None
+
+    # ---- software FM on the DIGU I/Q stream ------------------------------------------
+    def shape_tx(self, baseband):
+        return self.fm.modulate_iq(baseband) if len(baseband) else baseband
+
+    def shape_rx(self, audio):
+        return self.fm.demodulate(audio)
+
+    def dial_is_channel(self) -> bool:
+        return bool(self._rf("dial_is_channel", True))
+
+    def channel_offset_hz(self) -> float:
+        return 0.0 if self.dial_is_channel() else self.fm.fc
+
+    def xit_hz(self) -> int:
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
+
+    def rit_hz(self) -> int:
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
+
+    def wants_daxiq(self) -> bool:
+        return False

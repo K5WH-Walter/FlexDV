@@ -998,3 +998,149 @@ def test_dstar_end_pattern_off_the_frame_grid():
             ev += rx.process(fm.demodulate(y[i:i + 128]))
         kinds = [e.kind for e in ev]
         assert kinds.count("voice") == 30 and "end" in kinds and "lost" not in kinds, (cut, kinds[-3:])
+
+
+# ---------------- System Fusion ----------------
+# MMDVM_CM YSF2DMR code compiled (YSFFICH, YSFPayload, putAMBE2YSF) for these inputs
+YSF_REF_FICH = "102d428105feb2f0847284201049510443fe5592cb1f8442db"     # FI=1 CS=2 FN=3 FT=6 DT=2 DG-ID 5
+YSF_REF_HEADER = ("f72357c01ba07f3e88df2363c017607f1c88b3185abdc69d1c14b5b9a85aba46921014bef5aa0b7fb4d1178e"
+                  "c675a8f77fb81110f2c62bef0e702511499ab83def0e84251e4994641344f633bbd5ba01b41373f60dfbd5890193")
+YSF_REF_DCH = "fd2b636ebb", "b9d4fa0655", "12851574f7", "070117e024", "e0c0f1d950"     # 'K5WH      '
+YSF_REF_VCH = "2eef07421c5ca21a48d0baa5eb"                                         # a=ABC b=123 c=1555AAA
+
+
+def test_ysf_framing_matches_mmdvm():
+    import numpy as np
+    from flexdv.modes import ysflib as Y
+    assert Y.fich_encode(Y.Fich(fi=1, cs=2, fn=3, ft=6, dt=2, dgid=5)).hex() == YSF_REF_FICH
+    assert Y.header_payload("ALL", "K5WH").hex() == YSF_REF_HEADER
+    p = Y.vd2_payload(Y.callsign("K5WH"), [bytes(7)] * 5)
+    assert tuple(p[18 * i:18 * i + 5].hex() for i in range(5)) == YSF_REF_DCH
+    u = np.array([int(c) for c in format(0xABC, "012b") + format(0x123, "012b") + format(0x1555AAA, "025b")],
+                 dtype=np.uint8)
+    assert Y.bytes_msb(Y._vch_encode(u)).hex() == YSF_REF_VCH
+    # and back again, with channel errors
+    soft = Y.bits_msb(bytes.fromhex(YSF_REF_FICH)).astype(np.float32) * 2 - 1
+    soft[::17] *= -1
+    f, _ = Y.fich_decode(soft)
+    assert f is not None and (f.fi, f.fn, f.ft, f.dt, f.dgid) == (1, 3, 6, 2, 5)
+    calls, _ = Y.header_decode(Y.bits_msb(bytes.fromhex(YSF_REF_HEADER)).astype(np.float32) * 2 - 1)
+    assert calls == ("ALL", "K5WH")
+
+
+class _FakeYsfDev:
+    profile = "YSF"
+
+    def __init__(self):
+        self.n, self.decoded = 0, []
+
+    def set_profile(self, p):
+        self.profile = p
+
+    @staticmethod
+    def frame(n):
+        return bytes([(n * 7 + i) & 0xFF for i in range(5)]) + bytes([n & 0xFF, 0x80 if n & 1 else 0])
+
+    def encode(self, pcm):
+        self.n += 1
+        return self.frame(self.n)
+
+    def decode(self, a):
+        import numpy as np
+        self.decoded.append(bytes(a))
+        return np.zeros(160, np.float32)
+
+
+class _FakeYsfAmbe:
+    def __init__(self):
+        self.dev, self.where = _FakeYsfDev(), "fake"
+
+    def locate(self):
+        return self.dev
+
+    def reset(self):
+        pass
+
+
+def _ysf_air(cfg, n):
+    import numpy as np
+    from flexdv.modes.ysf import YsfEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    tx = YsfEngine(ctx)
+    tx.start_tx()
+    parts = []
+    for _ in range(n):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    return np.concatenate(parts)
+
+
+def _ysf_rx(cfg, bb, skip=0, invert=False, noise=0.05):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.ysf import YsfEngine
+    x = np.interp(np.arange(len(bb)) - 0.3, np.arange(len(bb)), bb) * (-1 if invert else 1)
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=1800.0, amp=0.5)
+    y = np.concatenate([np.zeros(3000, np.float32), np.real(fm.modulate_iq(x)).astype(np.float32),
+                        np.zeros(6000, np.float32)])
+    y = (y + noise * np.random.default_rng(2).standard_normal(len(y))).astype(np.float32)[skip:]
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    rx = YsfEngine(ctx)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    return rx, ctx.ambe.dev.decoded
+
+
+def test_ysf_rf_loopback(cfg):
+    bb = _ysf_air(cfg, 100)
+    rx, got = _ysf_rx(cfg, bb)
+    assert got == [_FakeYsfDev.frame(i) for i in range(1, 101)]      # every AMBE frame, in order
+    assert rx.diag["headers_ok"] == 1 and rx.status.last_heard == "K5WH"
+    assert rx.status.state == "idle"                                  # terminator seen
+
+
+def test_ysf_inverted_and_late_entry(cfg):
+    bb = _ysf_air(cfg, 150)
+    rx, got = _ysf_rx(cfg, bb, invert=True)
+    assert len(got) == 150 and rx.diag["rx_polarity"] == "inverted" and rx.tx_inverted()
+    rx, got = _ysf_rx(cfg, bb, skip=40000)
+    assert rx.diag["late_entry"] == 1 and len(got) > 60 and rx.status.last_heard == "K5WH"
+
+
+def test_ysf_noise_gives_no_frames(cfg):
+    import numpy as np
+    from flexdv.modes.ysf import YsfEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    rx = YsfEngine(ctx)
+    y = (0.3 * np.random.default_rng(6).standard_normal(24000 * 20)).astype(np.float32)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    assert rx.diag["fich_ok"] == 0 and rx.diag["voice_frames"] == 0
+
+
+def test_waveform_ysf_mode_select_sets_up_slice(cfg):
+    from flexdv.modes.ysf import YsfEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeYsfAmbe()
+        wf = Waveform(ctx, [YsfEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=YSF tx=1 client_handle=0x1A2B3C4D RF_frequency=145.570000 "
+                     "agc_mode=med agc_threshold=65 in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert any("mode=YSF" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
+    assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands
+    assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands

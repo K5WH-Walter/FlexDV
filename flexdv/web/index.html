@@ -204,11 +204,15 @@
     <h2>System Fusion (YSF)</h2>
     <div class="seg" data-op="ysf"></div>
     <div data-show="ysf:rf">
-      <p class="hint">Through the transverter to a Fusion repeater or hotspot. Many hotspots pick the room by DG-ID.</p>
+      <p class="hint">Through the transverter to another Fusion radio (DN mode), a repeater or a hotspot. For radio-to-radio, leave both DG-IDs at 0. Many hotspots pick the room by DG-ID.</p>
       <div class="grid">
         <label>DG-ID transmit<input data-k="ysf.rf.dg_id_tx" type="number" min="0" max="99"></label>
         <label>DG-ID receive<input data-k="ysf.rf.dg_id_rx" type="number" min="0" max="99"></label>
         <label>Repeater offset (kHz)<input data-k="ysf.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="5 characters sent in the data channel, like a Yaesu radio ID">Radio ID<input data-k="ysf.rf.radio_id" maxlength="5"></label>
+        <label title="Yaesu radios and modems differ on polarity. Auto copies the last Fusion station received (normal until one is heard).">TX polarity<select data-k="ysf.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
+        <label title="Deviation trim. 0 dB = 2.7 kHz on the outer symbols.">TX level (dB)<input data-k="ysf.rf.tx_level_db" type="number" step="0.5"></label>
+        <label title="Sync sent before the header">Preamble (ms)<input data-k="ysf.rf.preamble_ms" type="number" step="50" min="100" max="1000"></label>
       </div>
     </div>
     <div data-show="ysf:network">

@@ -109,7 +109,12 @@ DEFAULTS: dict[str, Any] = {
     },
     "ysf": {
         "operation": "rf",
-        "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "repeater_offset_khz": 0},
+        "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "repeater_offset_khz": 0,
+               "radio_id": "FLXDV",     # 5-character Fusion radio ID
+               "offset_hz": 5000, "dial_is_channel": True,
+               "tx_level_db": 0.0,      # deviation trim (0 dB = +-2.7 kHz outer symbols)
+               "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
+               "preamble_ms": 200},
         "reflectors": [
             {"name": "America Link", "host": "", "port": 42000},
         ],

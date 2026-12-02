@@ -26,7 +26,7 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 | **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
 | DMR | Phase 2 | Phase 2 | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
 | **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
-| YSF | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
+| **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
 | NXDN | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
 
 These parts are built and covered by tests:
@@ -160,7 +160,9 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
 - **DMR**: TDMA bursts on the chosen timeslot and color code, voice LC header with
   BPTC(196,96) and RS(12,9), embedded LC, and EMB QR(16,7). The same frame builder
   covers Brandmeister network TX.
-- **YSF**: C4FM V/D mode 2, with FICH Golay plus convolutional coding, and DG-ID.
+- **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
+  byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
+  VW (full-rate) mode and network transmit are next.
 - **NXDN**: 4800 bps / 6.25 kHz, LICH, SACCH and the voice framing.
 - **D-STAR REF (DPlus) and DCS** network protocols.
 

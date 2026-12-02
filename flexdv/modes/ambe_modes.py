@@ -5,6 +5,7 @@ What works today
   * DMR network receive (Brandmeister DMRD bursts)
   * D-Star network receive (DExtra / XLX DSVT voice)
   * D-Star RF transmit and receive (dstar.py: GMSK over software FM)
+  * Fusion DN RF transmit and receive (ysf.py: C4FM over software FM)
 
 Roadmap (README "Phase 2"): the RF air interfaces -
   D-Star GMSK + header FEC, DMR TDMA bursts + BPTC/embedded LC,
@@ -30,12 +31,6 @@ class DmrEngine(AmbeEngine):
         return {"rf_tx": False, "rf_rx": False, "net_tx": False, "net_rx": True}
 
 
-class YsfEngine(AmbeEngine):
-    short, name, config_key, profile = "YSF", "System Fusion", "ysf", "YSF"
-    symbol_rate = 4800
-    rx_filter, tx_filter = (-6000, 6000), (0, 6000)
-
-
 class NxdnEngine(AmbeEngine):
     short, name, config_key, profile = "NXDN", "NXDN", "nxdn", "NXDN"
     symbol_rate = 2400                                   # NXDN 4800 bps / 6.25 kHz
@@ -43,5 +38,6 @@ class NxdnEngine(AmbeEngine):
 
 
 from .dstar import DstarEngine  # noqa: E402
+from .ysf import YsfEngine  # noqa: E402
 
 ALL = [DmrEngine, DstarEngine, YsfEngine, NxdnEngine]
