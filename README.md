@@ -54,11 +54,14 @@ selected, the transmit filter opens to 100-10000 Hz, then goes back to your sett
 
 **The dial shows the channel (v0.3.5).** Because only one side reaches the air,
 the signal is generated 5 kHz above the transmit carrier. While a FlexDV mode is
-selected, FlexDV sets the slice's **XIT to -5 kHz**, which puts the transmission
-exactly on the dial frequency. Your own XIT comes back when you leave the mode.
-Receive comes from DAX IQ and is demodulated at the dial frequency.
+selected, FlexDV sets the slice's **XIT and RIT to -5 kHz**, so transmit and
+receive both happen exactly on the dial frequency. Your own XIT/RIT come back when
+you leave the mode.
 
-**Receive uses DAX IQ (v0.3.2).** Raw packet captures showed the waveform *receive*
+**Receive on the Pi uses the waveform stream (v0.3.6).** Delivered over the network
+to a Pi, the waveform receive stream decodes M17. DAX IQ stays available as an
+experimental option, but on the FLEX-8000 the radio created the stream and sent no
+data. Background from earlier versions: Raw packet captures showed the waveform *receive*
 stream delivers only 16 usable I/Q samples per 128-sample packet. That's enough for
 narrow voice modes, not for 9 kHz FM data modes. So FlexDV receives through DAX IQ,
 the way FlexRadio's own DAX program does:

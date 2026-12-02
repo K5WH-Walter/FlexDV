@@ -32,6 +32,8 @@ class SliceState:
     rxant: str = ""
     xit_on: str = "0"
     xit_freq: str = "0"
+    rit_on: str = "0"
+    rit_freq: str = "0"
 
 
 @dataclass
@@ -102,6 +104,7 @@ class Waveform:
         self._daxiq_starting = False
         self._daxiq_disabled = False
         self._saved_xit: tuple | None = None
+        self._saved_rit: tuple | None = None
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -144,6 +147,7 @@ class Waveform:
         await self._restore_rfpower()
         await self._restore_txfilter()
         await self._restore_xit()
+        await self._restore_rit()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
@@ -264,6 +268,10 @@ class Waveform:
             s.xit_on = kv["xit_on"]
         if "xit_freq" in kv and self._saved_xit is None:
             s.xit_freq = kv["xit_freq"]
+        if "rit_on" in kv and self._saved_rit is None:
+            s.rit_on = kv["rit_on"]
+        if "rit_freq" in kv and self._saved_rit is None:
+            s.rit_freq = kv["rit_freq"]
         if "filter_lo" in kv or "filter_hi" in kv:
             s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             if sid == self.active_slice:
@@ -296,6 +304,7 @@ class Waveform:
             asyncio.ensure_future(self._restore_rfpower())
             asyncio.ensure_future(self._restore_txfilter())
             asyncio.ensure_future(self._restore_xit())
+            asyncio.ensure_future(self._restore_rit())
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
@@ -319,6 +328,8 @@ class Waveform:
         await self._set_slice_filter(sid, eng)
         await self._open_txfilter(eng)
         await self._set_xit(sid, eng)
+        if not eng.wants_daxiq() or self._daxiq_disabled:
+            await self._set_rit(sid, eng)       # waveform-stream receive needs the same offset
         if self.active_mode == eng.short:
             self._daxiq_check()
 
@@ -337,6 +348,26 @@ class Waveform:
                         xit, code, msg, -xit)
         else:
             log.info("XIT set to %d Hz on slice %d so the dial shows the %s channel", xit, sid, eng.short)
+
+    async def _set_rit(self, sid: int, eng) -> None:
+        rit = eng.rit_hz()
+        if not rit:
+            return
+        s = self.slices.get(sid)
+        if self._saved_rit is None and s is not None:
+            self._saved_rit = (sid, s.rit_on, s.rit_freq)
+        code, msg = await self.api.command(f"slice set {sid} rit_on=1 rit_freq={rit}")
+        if code:
+            log.warning("RIT %d Hz refused (%08x %s): tune %d Hz below the channel to receive", rit, code, msg, -rit)
+        else:
+            log.info("RIT set to %d Hz on slice %d so receive matches the dial", rit, sid)
+
+    async def _restore_rit(self) -> None:
+        if self._saved_rit is not None:
+            sid, on, freq = self._saved_rit
+            self._saved_rit = None
+            await self.api.command(f"slice set {sid} rit_on={on} rit_freq={freq}")
+            log.info("RIT on slice %d restored (on=%s, %s Hz)", sid, on, freq)
 
     async def _restore_xit(self) -> None:
         if self._saved_xit is not None:
@@ -389,6 +420,8 @@ class Waveform:
                 log.warning("DAX IQ receive not available (%s); using the waveform receive stream", rx.state)
                 self.daxiq_note = f"DAX IQ: {rx.state}"
                 await rx.stop()
+                if self.active_slice is not None and self.active_mode == eng.short:
+                    await self._set_rit(self.active_slice, eng)
         finally:
             self._daxiq_starting = False
 
@@ -481,6 +514,8 @@ class Waveform:
                 self._daxiq_disabled = True
                 self.daxiq_note = "The radio created the DAX IQ stream but sent no data to FlexDV."
                 await self._stop_daxiq()
+                if self.active_slice is not None and self.active_mode:
+                    await self._set_rit(self.active_slice, self.engines[self.active_mode])
             if not self.transmitting or self.active_mode is None:
                 continue
             eng = self.engines[self.active_mode]

@@ -228,6 +228,8 @@ def test_waveform_m17_over_mock_radio(cfg):
     assert "transmit set filter_low=100 filter_high=10000" in radio.commands   # global TX filter opened
     assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands           # dial shows the channel
     assert "slice set 0 xit_on=0 xit_freq=0" in radio.commands               # operator's XIT restored
+    assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands           # waveform receive on the dial too
+    assert "slice set 0 rit_on=0 rit_freq=0" in radio.commands               # operator's RIT restored
     assert any(c.startswith("transmit set filter_low=") and "10000" not in c for c in radio.commands)  # and restored
     assert not any("depth=8" in c or "low_cut" in c or "high_cut" in c for c in radio.commands)
     assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
@@ -344,6 +346,7 @@ def test_raw_packet_capture(cfg):
 def test_m17_receive_via_daxiq(cfg):
     """DAX IQ from the operator's own panadapter (channel 4), channel 2 kHz off the
     pan centre, 48 kS/s little-endian -> shift, decimate, FM demod -> M17 heard."""
+    cfg.update({"m17": {"rf": {"rx_source": "daxiq"}}})      # DAX IQ is opt-in
     from flexdv.dsp import FmSubcarrier
 
     src = M17Engine(WaveformContext(cfg))
@@ -413,6 +416,7 @@ def test_second_digital_slice_is_left_alone(cfg):
 
 
 def test_slow_stream_create_opens_exactly_one_stream(cfg):
+    cfg.update({"m17": {"rf": {"rx_source": "daxiq"}}})      # DAX IQ is opt-in
     async def go():
         radio = MockRadio()
         radio.stream_create_delay = 7.0
@@ -434,6 +438,7 @@ def test_slow_stream_create_opens_exactly_one_stream(cfg):
 
 
 def test_udpport_first_and_silent_daxiq_is_dropped(cfg):
+    cfg.update({"m17": {"rf": {"rx_source": "daxiq"}}})      # DAX IQ is opt-in
     async def go():
         radio = MockRadio()
         await radio.start()
@@ -473,3 +478,14 @@ def test_damaged_frames_are_muted_not_played(cfg):
         m17mod.MUTE_METRIC = old
     assert e.diag["frames_ok"] >= 4 and e.diag["frames_muted"] == e.diag["frames_ok"]
     assert float(np.max(np.abs(e.speaker.read(len(e.speaker), pad=False)))) < 1e-6
+
+
+def test_old_saved_daxiq_choice_is_migrated(tmp_path):
+    import json
+    p = tmp_path / "old.json"
+    p.write_text(json.dumps({"station": {"callsign": "K5WH"}, "m17": {"rf": {"rx_source": "daxiq"}}}))
+    c = Config(p)
+    assert c.get("m17", "rf", "rx_source") == "waveform" and c.get("station", "callsign") == "K5WH"
+    assert json.loads(p.read_text())["config_version"] == 2
+    c.update({"m17": {"rf": {"rx_source": "daxiq"}}})          # a deliberate choice afterwards sticks
+    assert Config(p).get("m17", "rf", "rx_source") == "daxiq"

@@ -21,7 +21,8 @@ log = logging.getLogger("flexdv.m17")
 
 # Viterbi path metric above which a stream frame's voice is muted rather than played.
 # Clean frames measure well under 0.5 M in the tests; garbage starts around 2 M.
-MUTE_METRIC = 900_000
+# 0.9 M (v0.3.5) muted too many usable frames off the air ("broken up").
+MUTE_METRIC = 1_250_000
 
 
 class M17Engine(ModeEngine):
@@ -204,6 +205,11 @@ class M17Engine(ModeEngine):
 
     def xit_hz(self) -> int:
         """Transmit offset that puts our +fc signal on the dial frequency (0 = leave XIT alone)."""
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
+
+    def rit_hz(self) -> int:
+        """Receive offset for the waveform stream, which (like TX) needs the signal at
+        +fc in its one-sided passband.  DAX IQ demodulates at the dial and needs none."""
         return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
 
     def wants_daxiq(self) -> bool:

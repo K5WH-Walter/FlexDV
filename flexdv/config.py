@@ -15,7 +15,10 @@ from typing import Any
 
 SECRET_KEYS = {("dmr", "network", "password")}
 
+CONFIG_VERSION = 2
+
 DEFAULTS: dict[str, Any] = {
+    "config_version": CONFIG_VERSION,
     "station": {
         "callsign": "",            # blank = use the callsign set in SmartSDR
         "dmr_id": 0,               # 7-digit DMR ID (RadioID.net)
@@ -113,7 +116,7 @@ DEFAULTS: dict[str, Any] = {
             "can": 0,               # channel access number 0-15
             "offset_hz": 5000,      # M17 signal sits this far above the transmit carrier
             "dial_is_channel": True,  # use XIT so the dial shows the M17 channel frequency
-            "rx_source": "daxiq",   # daxiq | waveform
+            "rx_source": "waveform",  # waveform | daxiq (DAX IQ sent no data on the FLEX-8000)
             "repeater_offset_khz": 0,
         },
         "reflectors": [
@@ -164,7 +167,17 @@ class Config:
     def load(self) -> None:
         if self.path.exists():
             with open(self.path) as f:
-                self._data = _deep_merge(DEFAULTS, json.load(f))
+                saved = json.load(f)
+            self._data = _deep_merge(DEFAULTS, saved)
+            if int(saved.get("config_version", 1)) < 2:
+                # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
+                # data on the FLEX-8000, so move to the waveform stream once.
+                self._data["m17"]["rf"]["rx_source"] = "waveform"
+                self._data["config_version"] = CONFIG_VERSION
+                try:
+                    self.save()
+                except OSError:
+                    pass
 
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")

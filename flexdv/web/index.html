@@ -251,9 +251,9 @@
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
         <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
         <label>Dial shows the channel (XIT)<select data-k="m17.rf.dial_is_channel"><option value="true">Yes (recommended)</option><option value="false">No, tune 5 kHz below</option></select></label>
-        <label>Receive through<select data-k="m17.rf.rx_source"><option value="daxiq">DAX IQ (recommended)</option><option value="waveform">Waveform stream</option></select></label>
+        <label>Receive through<select data-k="m17.rf.rx_source"><option value="waveform">Waveform stream (recommended)</option><option value="daxiq">DAX IQ (experimental)</option></select></label>
       </div>
-      <p class="hint" style="margin-top:10px"><b>Tune the dial to the M17 channel frequency.</b> The radio transmits only one side of a waveform's signal, so FlexDV builds the M17 signal 5 kHz above the carrier. It then sets <b>XIT to -5.000 kHz</b> while M17 is selected, which puts your transmission exactly on the dial frequency. Leave XIT alone while in M17. Your own XIT setting comes back when you leave the mode.</p>
+      <p class="hint" style="margin-top:10px"><b>Tune the dial to the M17 channel frequency.</b> The radio transmits only one side of a waveform's signal, so FlexDV builds the M17 signal 5 kHz above the carrier. It then sets <b>XIT and RIT to -5.000 kHz</b> while M17 is selected, so both transmit and receive happen exactly on the dial frequency. Leave XIT and RIT alone while in M17. Your own settings come back when you leave the mode.</p>
     </div>
     <div data-show="m17:network">
       <div class="grid">
@@ -284,7 +284,7 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint"><b>Receive uses DAX IQ.</b> In SmartSDR, set the DAX IQ channel below (default 4) on the panadapter that shows your digital slice, the same way you'd set it for an SDR program. FlexDV only opens the stream for that channel. It never creates panadapters or slices. Keep the slice near the centre of the panadapter. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
+    <p class="hint">DAX IQ receive is experimental and off by default: on the FLEX-8000 the radio created the stream but sent no data. To try it, choose DAX IQ on the M17 tab and set the DAX IQ channel below on the slice's panadapter in SmartSDR. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
