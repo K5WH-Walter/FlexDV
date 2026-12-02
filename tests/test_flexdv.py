@@ -851,3 +851,11 @@ def test_dstar_tx_polarity_follows_last_station_heard(cfg):
     assert rx.tx_inverted() is True                         # and we answer in its polarity
     cfg.update({"dstar": {"rf": {"tx_polarity": "normal"}}})
     assert rx.tx_inverted() is False
+
+
+def test_dstar_end_detected_on_a_sync_frame(cfg):
+    """The D75 ended where a sync frame was due (frame 21k): v0.4.2 missed it ('over lost')."""
+    for n in (42, 43, 50):
+        bb = _dstar_air(cfg, n)
+        rx, got = _dstar_rx(cfg, bb)
+        assert len(got) == n and rx.diag["syncs_lost"] == 0 and rx.status.state == "idle", n

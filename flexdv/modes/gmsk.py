@@ -204,6 +204,14 @@ class DStarReceiver:
         need = self.pos + (D.FRAME_BITS + 4) * SPS + 2
         if need >= len(self.buf):
             return False
+        # end pattern can replace any frame, the sync frame included
+        end = self._soft(self.pos, len(D.END_SYNC_BITS))
+        if np.sum((end < 0) != D.END_SYNC_BITS.astype(bool)) <= 4:
+            self.locked = False
+            ev.append(Event("end"))
+            self.buf = self.buf[int(self.pos) + len(D.END_SYNC_BITS) * SPS:]
+            self.pos = 0.0
+            return True
         if self.idx % D.SUPERFRAME == 0:
             p, r = self._refine(self.pos + 72 * SPS, self.ref_ds, 2)
             if abs(r) >= self.TRACK_RHO and np.sign(r) == self.pol:
@@ -216,14 +224,6 @@ class DStarReceiver:
                     self.locked = False
                     ev.append(Event("lost"))
                     return True
-        else:
-            end = self._soft(self.pos, len(D.END_SYNC_BITS))
-            if np.sum((end < 0) != D.END_SYNC_BITS.astype(bool)) <= 4:
-                self.locked = False
-                ev.append(Event("end"))
-                self.buf = self.buf[int(self.pos) + len(D.END_SYNC_BITS) * SPS:]
-                self.pos = 0.0
-                return True
         soft = self._soft(self.pos, D.FRAME_BITS)
         bits = (soft < 0).astype(np.uint8)
         b = D.bytes_lsb(bits)
