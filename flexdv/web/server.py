@@ -91,6 +91,11 @@ class WebServer:
                 return await self._send(w, 404, {"error": "no capture yet"})
             return await self._send(w, 200, app.last_capture, "audio/wav",
                                     extra="Content-Disposition: attachment; filename=flexdv-rx-capture.wav\r\n")
+        if method == "GET" and path == "/api/capture-decoded.wav":
+            if not app.last_capture_out:
+                return await self._send(w, 404, {"error": "no decoded audio in the last capture"})
+            return await self._send(w, 200, app.last_capture_out, "audio/wav",
+                                    extra="Content-Disposition: attachment; filename=flexdv-decoded-audio.wav\r\n")
         await self._send(w, 404, {"error": "not found"})
 
     async def _send(self, w, code: int, payload, ctype: str = "application/json", extra: str = "") -> None:

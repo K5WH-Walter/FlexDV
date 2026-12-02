@@ -314,9 +314,11 @@
   </div>
   <div class="card">
     <h2>Record receive audio</h2>
-    <p class="hint">Records what the radio sends the active FlexDV mode while an M17 station is transmitting. Download the WAV file and send it to Claude for analysis.</p>
-    <div class="row"><button class="btn" id="cap-go" type="button">Record 6 seconds</button>
-      <a class="btn" id="cap-dl" href="/api/capture.wav" style="display:none;text-decoration:none">Download WAV</a>
+    <p class="hint">Records what the radio sends the active FlexDV mode while an M17 station is transmitting, plus the decoded audio exactly as sent to your speaker. Download both WAV files and send them to Claude for analysis.</p>
+    <div class="row"><select id="cap-len"><option value="6">6 s</option><option value="10">10 s</option><option value="20" selected>20 s</option><option value="30">30 s</option></select>
+      <button class="btn" id="cap-go" type="button">Record</button>
+      <a class="btn" id="cap-dl" href="/api/capture.wav" style="display:none;text-decoration:none">Download radio WAV</a>
+      <a class="btn" id="capd-dl" href="/api/capture-decoded.wav" style="display:none;text-decoration:none">Download decoded audio</a>
       <span id="cap-state" class="mono"></span></div>
   </div>
   <div class="card">
@@ -499,9 +501,11 @@ async function poll() {
 
 async function loadLog() { try { const t = await (await fetch("/api/log")).text(); const l = $("#log"); l.textContent = t; l.scrollTop = l.scrollHeight; } catch (e) {} }
 $("#log-refresh").onclick = loadLog;
-$("#cap-go").onclick = async () => { $("#cap-state").textContent = "recording 6 s..."; $("#cap-dl").style.display = "none";
-  const r = await (await fetch("/api/capture", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: 6})})).json();
-  if (r.ok) { $("#cap-state").textContent = `${r.mode}: ${r.seconds} s, peak ${r.peak}`; $("#cap-dl").style.display = ""; }
+$("#cap-go").onclick = async () => { const secs = Number($("#cap-len").value);
+  $("#cap-state").textContent = `recording ${secs} s...`; $("#cap-dl").style.display = "none"; $("#capd-dl").style.display = "none";
+  const r = await (await fetch("/api/capture", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: secs})})).json();
+  if (r.ok) { $("#cap-state").textContent = `${r.mode}: ${r.seconds} s, peak ${r.peak}, decoded ${r.decoded_seconds} s`; $("#cap-dl").style.display = "";
+    if (r.decoded_seconds > 0) $("#capd-dl").style.display = ""; }
   else $("#cap-state").textContent = r.error || "failed"; };
 $("#raw-go").onclick = async () => { $("#raw-state").textContent = "recording 3 s..."; $("#raw-dl").style.display = "none";
   const r = await (await fetch("/api/rawcapture", {method: "POST"})).json();

@@ -97,6 +97,7 @@ class App:
         self.engines = self._engines()
         self.waveform: Waveform | None = None
         self.last_capture: bytes = b""
+        self.last_capture_out: bytes = b""
         self.last_raw: bytes = b""
         self.log_lines = RING.lines
 
@@ -123,9 +124,10 @@ class App:
         eng = next((e for e in self.engines if self.waveform and e.short == self.waveform.active_mode), None)
         if eng is None:
             return {"ok": False, "error": "Put a slice in a FlexDV mode first."}
-        eng.capture = []
-        await asyncio.sleep(max(1.0, min(seconds, 20.0)))
+        eng.capture, eng.capture_out = [], []
+        await asyncio.sleep(max(1.0, min(seconds, 30.0)))
         chunks, eng.capture = eng.capture, None
+        heard, eng.capture_out = eng.capture_out, None
         import io
         import wave
         import numpy as np
@@ -139,8 +141,18 @@ class App:
             w.setframerate(24000)
             w.writeframes(pcm.tobytes())
         self.last_capture = buf.getvalue()
+        # what the speaker got (after decoding and pause quieting), true level
+        y = np.concatenate(heard) if heard else np.zeros(0, dtype=np.float32)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes((np.clip(y, -1, 1) * 32767).astype("<i2").tobytes())
+        self.last_capture_out = buf.getvalue()
         log.info("captured %.1f s of %s receive audio (peak %.4f before normalising)", len(x) / 24000, eng.short, peak)
-        return {"ok": True, "seconds": round(len(x) / 24000, 2), "peak": round(peak, 5), "mode": eng.short}
+        return {"ok": True, "seconds": round(len(x) / 24000, 2), "peak": round(peak, 5), "mode": eng.short,
+                "decoded_seconds": round(len(y) / 8000, 2)}
 
     async def raw_capture(self, seconds: float) -> dict:
         """Lab: every VITA datagram in and out, untouched, plus a summary in the log."""
