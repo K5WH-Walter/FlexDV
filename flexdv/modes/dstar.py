@@ -45,6 +45,8 @@ class DstarEngine(AmbeEngine):
         self._slow_tx: D.SlowDataTx | None = None
         self._rx_header: D.Header | None = None
         self._last_frame = 0.0
+        self._heard_polarity = 1.0
+        self._over_frames = 0
         self.diag.update({"headers_ok": 0, "frames_rx": 0, "syncs_lost": 0, "late_entry": 0,
                           "ambe_missing": 0, "last_quality": 0.0})
 
@@ -73,13 +75,14 @@ class DstarEngine(AmbeEngine):
         h = self.tx_header()
         self._slow_tx = D.SlowDataTx(h, self._rf("message", "") or "FlexDV")
         self._fidx = 0
-        r = self.ctx.config.get("radio", default={})
         self.gmsk = GmskModulator(level=10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
-                                  invert=bool(r.get("tx_invert")))
+                                  invert=self.tx_inverted())
         pre = max(16, int(float(self._rf("preamble_ms", 300)) * 4.8 / 8))   # bytes of 0xAA
         bits = np.concatenate([D.preamble_bits(pre), D.frame_sync_bits(), D.encode_header(h)])
         self.modulator.write(self.gmsk(bits))
         self.status.detail = f"TX {h.my1}/{h.my2.strip() or '-'} -> {h.ur.strip()}"
+        log.info("D-STAR TX header MY %s/%s UR %s RPT1 %s RPT2 %s, polarity %s, preamble %d bytes",
+                 h.my1, h.my2, h.ur, h.rpt1, h.rpt2, "inverted" if self.tx_inverted() else "normal", pre)
         if self._dev() is None:
             self.status.detail += " (no AMBE stick: sending silence)"
 
@@ -91,6 +94,17 @@ class DstarEngine(AmbeEngine):
             self.diag["ambe_missing"] += 1
             ambe = D.NULL_AMBE
         self._send_frame(ambe)
+
+    def tx_inverted(self) -> bool:
+        """D-STAR radios and modems differ on which deviation is a 1 bit.  Our FM
+        path is the same both ways, so in 'auto' transmit uses the polarity the
+        last D-STAR station was received with (normal until one is heard)."""
+        mode = str(self._rf("tx_polarity", "auto")).lower()
+        if mode == "inverted":
+            return True
+        if mode == "normal":
+            return False
+        return self._heard_polarity < 0
 
     def _ambe(self, op: str, arg):
         """encode/decode on the stick; if the link to it drops (radio relay
@@ -133,12 +147,15 @@ class DstarEngine(AmbeEngine):
             if ev.kind == "header":
                 h = D.Header.from_bytes(ev.data)
                 d["headers_ok"] += 1
+                self._note_polarity()
                 self._start_over(h)
             elif ev.kind == "voice":
                 if self.status.state != "rx":                 # joined without a header
                     d["late_entry"] += 1
+                    self._note_polarity()
                     self._start_over(None)
                 d["frames_rx"] += 1
+                self._over_frames += 1
                 d["last_quality"] = round(ev.quality, 2)
                 self.status.signal_quality = min(1.0, ev.quality)
                 self.slow_rx.add(ev.slow, ev.index)
@@ -153,9 +170,20 @@ class DstarEngine(AmbeEngine):
             elif ev.kind in ("end", "lost"):
                 if ev.kind == "lost":
                     d["syncs_lost"] += 1
+                log.info("D-STAR over %s: %d voice frames received (%s)", "ended" if ev.kind == "end" else "lost",
+                         self._over_frames, "no AMBE stick, no audio" if self._dev() is None else "decoded")
+                self._over_frames = 0
                 self.status.state = "idle"
                 self._rx_header = None
                 self.new_over()
+
+    def _note_polarity(self) -> None:
+        pol = self.rx.pol
+        self.diag["rx_polarity"] = "inverted" if pol < 0 else "normal"
+        if pol != self._heard_polarity:
+            log.info("D-STAR station received with %s polarity; transmit polarity (auto) now %s",
+                     self.diag["rx_polarity"], "inverted" if pol < 0 else "normal")
+        self._heard_polarity = pol
 
     def _start_over(self, h: D.Header | None) -> None:
         self.status.state = "rx"
@@ -168,7 +196,8 @@ class DstarEngine(AmbeEngine):
     def _heard_header(self, h: D.Header) -> None:
         my = _clean_call(h.my1) + (("/" + _clean_call(h.my2)) if _clean_call(h.my2) else "")
         self.heard(my, _clean_call(h.ur))
-        log.info("D-STAR header: MY %s/%s UR %s RPT1 %s RPT2 %s", h.my1, h.my2, h.ur, h.rpt1, h.rpt2)
+        log.info("D-STAR header: MY %s/%s UR %s RPT1 %s RPT2 %s (rx polarity %s)", h.my1, h.my2, h.ur,
+                 h.rpt1, h.rpt2, self.diag.get("rx_polarity", "?"))
 
     def _late_heard(self) -> None:
         if self._rx_header is None:

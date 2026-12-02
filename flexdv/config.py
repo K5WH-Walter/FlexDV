@@ -97,6 +97,7 @@ DEFAULTS: dict[str, Any] = {
             "offset_hz": 5000,     # D-STAR signal is generated this far above the carrier
             "dial_is_channel": True,  # XIT/RIT so the dial shows the D-STAR channel
             "tx_level_db": 0.0,    # deviation trim (0 dB = 1.2 kHz)
+            "tx_polarity": "auto",  # auto (match the last station heard) | normal | inverted
             "preamble_ms": 300,    # bit sync before the header (Icom radios like >= 250 ms)
         },
         "reflectors": [

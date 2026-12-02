@@ -178,6 +178,7 @@
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
         <label>Slow-data message<input data-k="dstar.rf.message" maxlength="20"></label>
         <label>Repeater offset (kHz)<input data-k="dstar.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="D-STAR radios differ on which deviation is a 1 bit. Auto copies the polarity of the last D-STAR station received (normal until one is heard).">TX polarity<select data-k="dstar.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
         <label title="Deviation trim. 0 dB = 1.2 kHz, the D-STAR standard.">TX level (dB)<input data-k="dstar.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Bit sync sent before the header. Icom radios need about 250 ms; raise it if the other radio misses the start.">Preamble (ms)<input data-k="dstar.rf.preamble_ms" type="number" step="50" min="100" max="1000"></label>
       </div>

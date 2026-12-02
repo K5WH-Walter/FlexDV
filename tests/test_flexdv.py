@@ -839,3 +839,15 @@ def test_web_page_javascript_parses():
     js = "\n".join(re.findall(r"<script>(.*?)</script>", page, re.S))
     r = subprocess.run([node, "--check", "-"], input=js, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_dstar_tx_polarity_follows_last_station_heard(cfg):
+    cfg.update({"dstar": {"rf": {"tx_polarity": "inverted"}}})
+    bb = _dstar_air(cfg, 60)                                # an "other-convention" radio
+    cfg.update({"dstar": {"rf": {"tx_polarity": "auto"}}})
+    rx, got = _dstar_rx(cfg, bb)
+    assert rx.diag["headers_ok"] == 1 and len(got) == 60   # still decoded
+    assert rx.diag["rx_polarity"] == "inverted"
+    assert rx.tx_inverted() is True                         # and we answer in its polarity
+    cfg.update({"dstar": {"rf": {"tx_polarity": "normal"}}})
+    assert rx.tx_inverted() is False
