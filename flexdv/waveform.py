@@ -34,6 +34,8 @@ class SliceState:
     xit_freq: str = "0"
     rit_on: str = "0"
     rit_freq: str = "0"
+    agc_mode: str = ""
+    agc_threshold: str = ""
 
 
 @dataclass
@@ -105,6 +107,7 @@ class Waveform:
         self._daxiq_disabled = False
         self._saved_xit: tuple | None = None
         self._saved_rit: tuple | None = None
+        self._saved_agc: tuple | None = None
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -148,6 +151,7 @@ class Waveform:
         await self._restore_txfilter()
         await self._restore_xit()
         await self._restore_rit()
+        await self._restore_agc()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
@@ -272,6 +276,10 @@ class Waveform:
             s.rit_on = kv["rit_on"]
         if "rit_freq" in kv and self._saved_rit is None:
             s.rit_freq = kv["rit_freq"]
+        if "agc_mode" in kv and self._saved_agc is None:
+            s.agc_mode = kv["agc_mode"]
+        if "agc_threshold" in kv and self._saved_agc is None:
+            s.agc_threshold = kv["agc_threshold"]
         if "filter_lo" in kv or "filter_hi" in kv:
             s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             if sid == self.active_slice:
@@ -305,6 +313,7 @@ class Waveform:
             asyncio.ensure_future(self._restore_txfilter())
             asyncio.ensure_future(self._restore_xit())
             asyncio.ensure_future(self._restore_rit())
+            asyncio.ensure_future(self._restore_agc())
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
@@ -330,6 +339,7 @@ class Waveform:
         await self._set_xit(sid, eng)
         if not eng.wants_daxiq() or self._daxiq_disabled:
             await self._set_rit(sid, eng)       # waveform-stream receive needs the same offset
+        await self._set_agc(sid)
         if self.active_mode == eng.short:
             self._daxiq_check()
 
@@ -361,6 +371,33 @@ class Waveform:
             log.warning("RIT %d Hz refused (%08x %s): tune %d Hz below the channel to receive", rit, code, msg, -rit)
         else:
             log.info("RIT set to %d Hz on slice %d so receive matches the dial", rit, sid)
+
+    async def _set_agc(self, sid: int) -> None:
+        """The slice AGC pumps up the near-silence FlexDV sends between words, which
+        brings back the vocoder's background swish. Slow AGC at threshold 0 stops
+        that (found on the FLEX-8000); the operator's settings come back on exit."""
+        cfg = self.ctx.config
+        if not cfg.get("radio", "set_agc", default=True):
+            return
+        mode = str(cfg.get("radio", "agc_mode", default="slow"))
+        thr = int(cfg.get("radio", "agc_threshold", default=0))
+        s = self.slices.get(sid)
+        if self._saved_agc is None and s is not None and s.agc_mode:
+            self._saved_agc = (sid, s.agc_mode, s.agc_threshold)
+        code, msg = await self.api.command(f"slice set {sid} agc_mode={mode} agc_threshold={thr}")
+        if code:
+            log.warning("AGC %s/%d refused (%08x %s): set AGC to slow and the AGC slider to 0 in SmartSDR "
+                        "to stop background swish in pauses", mode, thr, code, msg)
+        else:
+            log.info("AGC on slice %d set to %s, threshold %d", sid, mode, thr)
+
+    async def _restore_agc(self) -> None:
+        if self._saved_agc is not None:
+            sid, mode, thr = self._saved_agc
+            self._saved_agc = None
+            cmd = f"slice set {sid} agc_mode={mode}" + (f" agc_threshold={thr}" if thr != "" else "")
+            await self.api.command(cmd)
+            log.info("AGC on slice %d restored (%s, threshold %s)", sid, mode, thr)
 
     async def _restore_rit(self) -> None:
         if self._saved_rit is not None:

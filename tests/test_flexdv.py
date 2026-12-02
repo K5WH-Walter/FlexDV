@@ -196,7 +196,7 @@ def test_waveform_m17_over_mock_radio(cfg):
         wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
         await wf.start()
         ids = radio.waveforms["FlexDV-M17"]
-        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.910000 in_use=1")
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=144.910000 agc_mode=med agc_threshold=65 in_use=1")
         await asyncio.sleep(0.1)
         radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
         await asyncio.sleep(0.05)
@@ -230,6 +230,8 @@ def test_waveform_m17_over_mock_radio(cfg):
     assert "slice set 0 xit_on=0 xit_freq=0" in radio.commands               # operator's XIT restored
     assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands           # waveform receive on the dial too
     assert "slice set 0 rit_on=0 rit_freq=0" in radio.commands               # operator's RIT restored
+    assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands     # no AGC pumping in pauses
+    assert "slice set 0 agc_mode=med agc_threshold=65" in radio.commands     # operator's AGC restored
     assert any(c.startswith("transmit set filter_low=") and "10000" not in c for c in radio.commands)  # and restored
     assert not any("depth=8" in c or "low_cut" in c or "high_cut" in c for c in radio.commands)
     assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
@@ -412,7 +414,7 @@ def test_second_digital_slice_is_left_alone(cfg):
         return before_stop, active
     cmds, active = asyncio.run(go())
     assert active == 0
-    assert not any(c.startswith("slice set") and "mode=" in c for c in cmds)   # neither slice's mode is touched
+    assert not any(c.startswith("slice set") and " mode=" in c for c in cmds)   # neither slice's mode is touched (agc_mode is fine)
 
 
 def test_slow_stream_create_opens_exactly_one_stream(cfg):

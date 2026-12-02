@@ -284,7 +284,7 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint">DAX IQ receive is experimental and off by default: on the FLEX-8000 the radio created the stream but sent no data. To try it, choose DAX IQ on the M17 tab and set the DAX IQ channel below on the slice's panadapter in SmartSDR. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you. Quiet pauses turns down the far station's background noise between words; raise it for quieter pauses, or set 0 to hear everything.</p>
+    <p class="hint">DAX IQ receive is experimental and off by default: on the FLEX-8000 the radio created the stream but sent no data. To try it, choose DAX IQ on the M17 tab and set the DAX IQ channel below on the slice's panadapter in SmartSDR. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you. Quiet pauses turns down the far station's background noise between words; raise it for quieter pauses, or set 0 to hear everything. FlexDV also puts the slice AGC on slow with the AGC slider at 0 while you're in a FlexDV mode (otherwise the AGC brings the swish back), and restores your settings when you leave.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
@@ -293,6 +293,8 @@
       <label>DAX IQ channel for receive<select data-k="radio.daxiq_channel"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
       <label>DAX IQ rate (kSPS)<select data-k="radio.daxiq_rate"><option value="24">24</option><option value="48">48</option><option value="96">96</option><option value="192">192</option></select></label>
       <label>Invert RX (non-M17 modes)<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
+      <label title="The slice AGC raises the quiet between words and brings back background swish. FlexDV sets it while a FlexDV mode is selected and restores yours afterwards.">Set slice AGC (slow, 0)<select data-k="radio.set_agc"><option value="true">Yes</option><option value="false">No</option></select></label>
+      <label>AGC threshold while in FlexDV (0-100)<input data-k="radio.agc_threshold" type="number" step="1" min="0" max="100"></label>
       <label>Invert TX<select data-k="radio.tx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
     </div>
   </div>
