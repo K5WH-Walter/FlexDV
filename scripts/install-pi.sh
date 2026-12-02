@@ -57,6 +57,12 @@ id flexdv >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sb
 for g in dialout plugdev; do         # USB AMBE stick (/dev/ttyUSB*): dialout, or plugdev on some Pi images
     if getent group "$g" >/dev/null; then usermod -a -G "$g" flexdv; fi
 done
+# FTDI AMBE sticks (ThumbDV): 1 ms USB latency, or AMBE decoding can't keep real time
+cat > /etc/udev/rules.d/99-flexdv-ftdi.rules <<'RULE'
+ACTION=="add", SUBSYSTEM=="usb-serial", DRIVERS=="ftdi_sio", ATTR{latency_timer}="1"
+RULE
+udevadm control --reload-rules 2>/dev/null || true
+for t in /sys/bus/usb-serial/devices/ttyUSB*/latency_timer; do [ -w "$t" ] && echo 1 > "$t"; done 2>/dev/null || true
 mkdir -p "$DATA"
 chown flexdv:flexdv "$DATA"
 chmod 700 "$DATA"                     # holds the Brandmeister hotspot password

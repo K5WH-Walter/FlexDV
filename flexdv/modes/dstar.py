@@ -10,6 +10,8 @@ Network receive (DExtra/XLX) is unchanged; network transmit comes later.
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 import time
 
 import numpy as np
@@ -47,6 +49,12 @@ class DstarEngine(AmbeEngine):
         self._last_frame = 0.0
         self._heard_polarity = 1.0
         self._over_frames = 0
+        # AMBE decoding runs on its own thread so the demodulator never waits on
+        # the stick; if the stick can't keep up, late frames are dropped rather
+        # than queued (queued audio plays stretched: "slow motion").
+        self._decq: "queue.Queue" = queue.Queue(maxsize=200)
+        self._dec_times: list[float] = []
+        self._dec_thread: threading.Thread | None = None
         self.diag.update({"headers_ok": 0, "frames_rx": 0, "syncs_lost": 0, "late_entry": 0,
                           "ambe_missing": 0, "last_quality": 0.0})
 
@@ -170,12 +178,53 @@ class DstarEngine(AmbeEngine):
             elif ev.kind in ("end", "lost"):
                 if ev.kind == "lost":
                     d["syncs_lost"] += 1
-                log.info("D-STAR over %s: %d voice frames received (%s)", "ended" if ev.kind == "end" else "lost",
-                         self._over_frames, "no AMBE stick, no audio" if self._dev() is None else "decoded")
+                t = self._dec_times
+                timing = (f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms max {1000 * max(t):.1f} ms"
+                          if t else "")
+                log.info("D-STAR over %s: %d voice frames received (%s)%s, late frames dropped %d",
+                         "ended" if ev.kind == "end" else "lost", self._over_frames,
+                         "no AMBE stick, no audio" if self._dev() is None else "decoded", timing,
+                         d.get("late_drops", 0))
                 self._over_frames = 0
+                self._dec_times = []
                 self.status.state = "idle"
                 self._rx_header = None
                 self.new_over()
+
+    MAX_DECODE_LAG = 0.3       # s: a frame waiting longer than this is dropped, not played late
+
+    def _queue_decode(self, ambe9: bytes) -> None:
+        if self._dec_thread is None or not self._dec_thread.is_alive():
+            self._dec_thread = threading.Thread(target=self._decoder, name="dstar-ambe-dec", daemon=True)
+            self._dec_thread.start()
+        try:
+            self._decq.put_nowait((time.monotonic(), ambe9))
+        except queue.Full:
+            self.diag["late_drops"] = self.diag.get("late_drops", 0) + 1
+
+    def _decoder(self) -> None:
+        while True:
+            item = self._decq.get()
+            if item is None:
+                return
+            queued, ambe = item
+            if time.monotonic() - queued > self.MAX_DECODE_LAG:
+                self.diag["late_drops"] = self.diag.get("late_drops", 0) + 1
+                continue
+            t0 = time.monotonic()
+            pcm = self._ambe("decode", ambe)
+            self._dec_times.append(time.monotonic() - t0)
+            if pcm is None:
+                self.diag["ambe_missing"] += 1
+                continue
+            self.play_voice(pcm)
+
+    def flush_decoder(self, timeout: float = 2.0) -> None:
+        """Tests: wait until queued frames are decoded."""
+        end = time.monotonic() + timeout
+        while self._decq.qsize() and time.monotonic() < end:
+            time.sleep(0.01)
+        time.sleep(0.02)
 
     def _note_polarity(self) -> None:
         pol = self.rx.pol

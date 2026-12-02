@@ -86,6 +86,34 @@ class SerialTransport:
         self.port, self.baud = port, baud
         self.ser = serial.Serial(port, baud, timeout=0.05, rtscts=False)
         self.buf = bytearray()
+        self.low_latency = self._low_latency()
+
+    def _low_latency(self) -> bool:
+        """FTDI sticks (ThumbDV) hold the tail of each reply for the 16 ms USB
+        latency timer: decoding then runs slower than real time (slow-motion,
+        raspy audio).  Ask for 1 ms."""
+        try:
+            self.ser.set_low_latency_mode(True)
+            ok = True
+        except (ValueError, AttributeError, OSError):
+            ok = False
+        import os
+        sysfs = f"/sys/bus/usb-serial/devices/{os.path.basename(self.port)}/latency_timer"
+        try:
+            with open(sysfs) as f:
+                ms = int(f.read().strip())
+            if ms > 1:
+                try:
+                    with open(sysfs, "w") as f:
+                        f.write("1")
+                    ms = 1
+                except OSError:
+                    pass
+            log.info("AMBE %s: USB latency timer %d ms%s", self.port, ms,
+                     "" if ms <= 2 else " (slow: install's udev rule sets 1 ms)")
+            return ms <= 2
+        except (OSError, ValueError):
+            return ok
 
     def write(self, data: bytes) -> None:
         self.ser.write(data)

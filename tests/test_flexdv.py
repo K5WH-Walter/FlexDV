@@ -655,6 +655,7 @@ def _dstar_rx(cfg, bb, skip=0, noise=0.05, seed=1):
     rx = DstarEngine(ctx)
     for i in range(0, len(y), 128):
         rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
     return rx, ctx.ambe.dev.decoded
 
 
@@ -859,3 +860,26 @@ def test_dstar_end_detected_on_a_sync_frame(cfg):
         bb = _dstar_air(cfg, n)
         rx, got = _dstar_rx(cfg, bb)
         assert len(got) == n and rx.diag["syncs_lost"] == 0 and rx.status.state == "idle", n
+
+
+def test_dstar_slow_vocoder_drops_late_frames_instead_of_stretching(cfg):
+    """A stick slower than real time must not stretch the audio (heard as slow motion)."""
+    import time as _t
+    from flexdv.modes.dstar import DstarEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeAmbe()
+    dev = ctx.ambe.dev
+    real = dev.decode
+
+    def slow(ambe):
+        _t.sleep(0.03)                      # 30 ms per 20 ms frame
+        return real(ambe)
+    dev.decode = slow
+    rx = DstarEngine(ctx)
+    for k in range(100):                    # 2 s of frames arriving in real time
+        rx._queue_decode(bytes(9))
+        _t.sleep(0.02)
+    rx.flush_decoder(3)
+    played = len(dev.decoded)
+    assert rx.diag.get("late_drops", 0) > 0 and played < 90
+    assert played > 50                      # but most still played
