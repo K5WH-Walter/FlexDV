@@ -279,8 +279,19 @@ def scan_serial(port: str = "", baud: int = 0) -> DV3000 | None:
         for b in bauds:
             try:
                 dev = DV3000(SerialTransport(p, b))
-            except Exception as e:      # permission, busy, not a tty...
-                log.debug("skip %s: %s", p, e)
+            except PermissionError as e:
+                import grp
+                import os
+                try:
+                    group = grp.getgrgid(os.stat(p).st_gid).gr_name
+                except (KeyError, OSError):
+                    group = "?"
+                log.warning("AMBE: no permission to open %s (owned by group '%s'): %s. "
+                            "Fix: sudo usermod -a -G %s flexdv && sudo systemctl restart flexdv",
+                            p, group, e, group)
+                break
+            except Exception as e:      # busy, not a tty...
+                log.info("AMBE: skip %s: %s", p, e)
                 break
             if dev.open():
                 return dev

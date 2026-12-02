@@ -54,7 +54,9 @@ fi
 
 echo "-- service account and settings folder"
 id flexdv >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin flexdv
-usermod -a -G dialout flexdv          # USB AMBE stick (/dev/ttyUSB*)
+for g in dialout plugdev; do         # USB AMBE stick (/dev/ttyUSB*): dialout, or plugdev on some Pi images
+    if getent group "$g" >/dev/null; then usermod -a -G "$g" flexdv; fi
+done
 mkdir -p "$DATA"
 chown flexdv:flexdv "$DATA"
 chmod 700 "$DATA"                     # holds the Brandmeister hotspot password
