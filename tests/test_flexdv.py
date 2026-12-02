@@ -943,3 +943,58 @@ def test_dv3000_recovers_from_a_late_reply():
         assert dev.encode(np.zeros(160)) == bytes(range(9))
         pcm = dev.decode(bytes(9))
         assert pcm is not None and len(pcm) == 160
+
+
+def _gmsk_air(bits):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.gmsk import GmskModulator
+    m = GmskModulator()
+    bb = np.concatenate([m(bits), m.flush()])
+    fm = FmSubcarrier(fc=5100.0, hz_per_unit=1200.0, amp=0.5)
+    y = np.real(fm.modulate_iq(bb)).astype(np.float32)
+    rng = np.random.default_rng(4)
+    y = np.concatenate([np.zeros(3000, np.float32), y, np.zeros(60000, np.float32)])
+    return (y + 0.05 * rng.standard_normal(len(y))).astype(np.float32)
+
+
+def test_dstar_lone_data_sync_does_not_hang_the_receiver():
+    """K5WH v0.4.7 stack dump: an unconfirmed late-entry sync was found again
+    and again forever; the mode worker froze and everything stopped."""
+    import threading
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes import dstarlib as D
+    from flexdv.modes.gmsk import DStarReceiver
+    bits = np.concatenate([D.preamble_bits(8)] +
+                          [D.voice_frame(bytes(9), D.NULL_SLOW, i) for i in range(10)])   # one sync, no more
+    y = _gmsk_air(bits)
+    done = threading.Event()
+
+    def run():
+        fm, rx = FmSubcarrier(fc=5000.0, hz_per_unit=1200.0, amp=0.5), DStarReceiver()
+        for i in range(0, len(y), 128):
+            rx.process(fm.demodulate(y[i:i + 128]))
+        done.set()
+    threading.Thread(target=run, daemon=True).start()
+    assert done.wait(20), "receiver hung"
+
+
+def test_dstar_end_pattern_off_the_frame_grid():
+    """The D75's overs all ended as 'lost': accept the end pattern anywhere in a frame."""
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes import dstarlib as D
+    from flexdv.modes.gmsk import DStarReceiver
+    h = D.Header(my1="K5WH", my2="D75")
+    frames = [D.voice_frame(bytes([i]) * 9, D.NULL_SLOW, i) for i in range(30)]
+    for cut in (0, 40, 72):       # end starts 0 / 40 / 72 bits into what would be frame 30
+        tail = np.concatenate([D.bits_lsb(bytes(9))[:cut], D.end_bits()]) if cut else D.end_bits()
+        bits = np.concatenate([D.preamble_bits(16), D.frame_sync_bits(), D.encode_header(h)] + frames + [tail])
+        y = _gmsk_air(bits)
+        fm, rx = FmSubcarrier(fc=5000.0, hz_per_unit=1200.0, amp=0.5), DStarReceiver()
+        ev = []
+        for i in range(0, len(y), 128):
+            ev += rx.process(fm.demodulate(y[i:i + 128]))
+        kinds = [e.kind for e in ev]
+        assert kinds.count("voice") == 30 and "end" in kinds and "lost" not in kinds, (cut, kinds[-3:])

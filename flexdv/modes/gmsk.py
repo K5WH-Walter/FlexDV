@@ -77,6 +77,13 @@ class DStarReceiver:
         self.g, self.off, self.pol = 1.0, 0.0, 1.0
         self.misses = 0
         self.pending: float | None = None   # late entry: data sync seen, waiting for the next
+        self.stuck = getattr(self, "stuck", 0)
+
+    def reset_search(self) -> None:
+        """Safety valve: drop everything and search afresh."""
+        keep = 2100 * SPS
+        self.buf = self.buf[-keep:] if len(self.buf) > keep else self.buf
+        self.locked, self.pending, self.pos = False, None, 0.0
 
     # ---- helpers ----------------------------------------------------------
     def _at(self, p: np.ndarray) -> np.ndarray:
@@ -136,10 +143,13 @@ class DStarReceiver:
     def process(self, disc: np.ndarray) -> list[Event]:
         self.buf = np.concatenate([self.buf, self.fir(disc)])
         ev: list[Event] = []
-        while True:
+        for _ in range(400):            # bounded: a bug must not freeze the mode worker
             got = self._step_locked(ev) if self.locked else self._step_search(ev)
             if not got:
                 break
+        else:
+            self.stuck += 1
+            self.reset_search()
         self._trim()
         return ev
 
@@ -162,12 +172,15 @@ class DStarReceiver:
             if nxt + L + 4 * SPS >= len(self.buf):
                 return False
             p, r = self._refine(nxt, self.ref_ds, 3)
-            self.pending = None
+            cand, self.pending = self.pending, None
             if abs(r) >= self.TRACK_RHO:
                 self.pol = 1.0 if r > 0 else -1.0
                 self._fit(p, self.ref_ds, smooth=False)
                 self._lock(p - 72 * SPS, 0, ev, r)
                 return True
+            # not confirmed: drop that candidate, or the next search finds it
+            # again and we loop forever (v0.4.5-0.4.7 hang after an over)
+            self.buf = self.buf[int(cand) + SPS:]
             return True
         hi = len(self.buf) - L - 2
         if hi <= 1:
@@ -200,16 +213,30 @@ class DStarReceiver:
     def _lock(self, frame_start: float, idx: int, ev: list[Event], rho: float) -> None:
         self.locked, self.pos, self.idx, self.misses = True, frame_start, idx, 0
 
+    def _find_end(self, start: float, nbits: int) -> int | None:
+        """Bit offset of the end pattern (0x55 0x55 0xC8 0x7A) within nbits, or None."""
+        bits = (self._soft(start, nbits) < 0).astype(np.int8)
+        core = D.END_CORE_BITS.astype(np.int8)
+        n = len(core)
+        if len(bits) < n:
+            return None
+        win = np.lib.stride_tricks.sliding_window_view(bits, n)[: D.FRAME_BITS + 1]
+        errs = np.sum(win != core, axis=1)
+        hits = np.flatnonzero(errs <= 1)
+        return int(hits[0]) if len(hits) else None
+
     def _step_locked(self, ev: list[Event]) -> bool:
-        need = self.pos + (D.FRAME_BITS + 4) * SPS + 2
+        look = D.FRAME_BITS + len(D.END_SYNC_BITS)
+        need = self.pos + (look + 4) * SPS + 2
         if need >= len(self.buf):
             return False
-        # end pattern can replace any frame, the sync frame included
-        end = self._soft(self.pos, len(D.END_SYNC_BITS))
-        if np.sum((end < 0) != D.END_SYNC_BITS.astype(bool)) <= 4:
+        # The end pattern can replace any frame (sync frame included) and some
+        # radios start it off the frame grid, so look for it anywhere in this frame.
+        k = self._find_end(self.pos, look)
+        if k is not None:
             self.locked = False
             ev.append(Event("end"))
-            self.buf = self.buf[int(self.pos) + len(D.END_SYNC_BITS) * SPS:]
+            self.buf = self.buf[int(self.pos) + (k + len(D.END_CORE_BITS)) * SPS:]
             self.pos = 0.0
             return True
         if self.idx % D.SUPERFRAME == 0:
@@ -223,6 +250,8 @@ class DStarReceiver:
                 if self.misses > self.MAX_MISSES:
                     self.locked = False
                     ev.append(Event("lost"))
+                    self.buf = self.buf[max(0, int(self.pos) - 4 * SPS):]
+                    self.pos = 0.0
                     return True
         soft = self._soft(self.pos, D.FRAME_BITS)
         bits = (soft < 0).astype(np.uint8)

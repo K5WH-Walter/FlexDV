@@ -111,6 +111,7 @@ def bytes_lsb(bits: np.ndarray) -> bytes:
 FRAME_SYNC_BITS = np.concatenate([bits_lsb(b"\xAA")[4:], bits_lsb(FRAME_SYNC)[:20]])   # 24 bits, = MMDVM 0x557650
 DATA_SYNC_BITS = bits_lsb(DATA_SYNC)                                                 # 24 bits, = MMDVM 0xAAB468
 END_SYNC_BITS = bits_lsb(END_SYNC)                                                   # 48 bits
+END_CORE_BITS = bits_lsb(END_SYNC[2:])          # 0x55 0x55 0xC8 0x7A, = MMDVM 0xAAAA135E
 
 
 def crc_ccitt(data: bytes) -> int:
