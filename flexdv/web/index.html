@@ -23,6 +23,9 @@
   .pill.tx { color: #fff; background: var(--bad); border-color: var(--bad); }
   .pill.warn { color: var(--warn); border-color: #5a4a1a; }
   .spacer { flex: 1; }
+  .contact { text-align: right; font-size: 12px; line-height: 1.3; color: var(--muted); text-decoration: none; white-space: nowrap; }
+  .contact b { color: var(--accent); font-size: 13px; } .contact span { font-size: 11px; }
+  .contact:hover { color: var(--text); }
   nav { display: flex; gap: 2px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line);
         overflow-x: auto; }
   nav button { background: none; border: 0; color: var(--muted); padding: 11px 14px; font: inherit; cursor: pointer;
@@ -75,12 +78,15 @@
 <body>
 <header>
   <h1>Flex<span>DV</span></h1>
+  <span class="pill" id="p-ver" title="FlexDV version">v-</span>
   <span class="pill" id="p-radio">radio: -</span>
   <span class="pill" id="p-mode">mode: -</span>
   <span class="pill" id="p-ambe">AMBE: -</span>
   <span class="pill" id="p-net">net: -</span>
   <span class="spacer"></span>
   <span class="pill" id="p-tx">RX</span>
+  <a class="contact" href="http://www.k5wh.net/zoom" target="_blank" rel="noopener"
+     title="Questions about FlexDV? Ask K5WH on the 24/7 ham radio Zoom help channel">FlexDV by <b>K5WH</b><br><span>questions: k5wh.net/zoom</span></a>
 </header>
 <nav id="tabs"></nav>
 <main>
@@ -244,10 +250,10 @@
         <label>Destination<input data-k="m17.rf.destination" maxlength="9"></label>
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
         <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
-        <label>Signal offset above slice (Hz)<input data-k="m17.rf.offset_hz" type="number" step="500" min="4500" max="5500"></label>
+        <label>Dial shows the channel (XIT)<select data-k="m17.rf.dial_is_channel"><option value="true">Yes (recommended)</option><option value="false">No, tune 5 kHz below</option></select></label>
         <label>Receive through<select data-k="m17.rf.rx_source"><option value="daxiq">DAX IQ (recommended)</option><option value="waveform">Waveform stream</option></select></label>
       </div>
-      <p class="hint" style="margin-top:10px"><b>Tune the slice 5 kHz below the M17 channel.</b> The radio only transmits one side of the waveform's signal, so FlexDV places M17 above the slice frequency. For a channel on 144.91000 MHz, tune the slice to 144.90500 MHz. The Status tab shows the exact channel frequency.</p>
+      <p class="hint" style="margin-top:10px"><b>Tune the dial to the M17 channel frequency.</b> The radio transmits only one side of a waveform's signal, so FlexDV builds the M17 signal 5 kHz above the carrier. It then sets <b>XIT to -5.000 kHz</b> while M17 is selected, which puts your transmission exactly on the dial frequency. Leave XIT alone while in M17. Your own XIT setting comes back when you leave the mode.</p>
     </div>
     <div data-show="m17:network">
       <div class="grid">
@@ -456,6 +462,7 @@ async function poll() {
   try {
     const s = await (await fetch("/api/status")).json();
     const w = s.waveform || {};
+    $("#p-ver").textContent = "v" + s.version;
     const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
     $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` : "none");
     $("#p-mode").className = "pill" + (w.active_mode ? " on" : "");
@@ -464,7 +471,7 @@ async function poll() {
     pn.className = "pill" + (String(s.network.state).startsWith("linked") || s.network.state === "connected" ? " on" : "");
     const pt = $("#p-tx"); pt.textContent = w.transmitting ? "TX" : "RX"; pt.className = "pill" + (w.transmitting ? " tx" : "");
     const act = (s.modes || []).find(m => m.mode === w.active_mode) || {};
-    const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"], ["Digital channel", w.channel_mhz ? w.channel_mhz.toFixed(5) + " MHz (slice + offset)" : "-"],
+    const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"], ["Digital channel", w.channel_mhz ? w.channel_mhz.toFixed(5) + " MHz" : "-"],
                 ["Receive via", w.daxiq ? `DAX IQ ch ${w.daxiq.channel}, ${w.daxiq.rate / 1000} kS/s: ${w.daxiq.state}` : (w.active_mode ? "waveform stream" : "-")],
                 ["Action needed", w.daxiq_note || "none"],
                 ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
@@ -477,7 +484,7 @@ async function poll() {
       box.append(el("div", {class: "mode" + (m.mode === w.active_mode ? " active" : "")}, el("b", {text: m.mode}),
         el("div", {class: "s", text: `${m.operation} · ${m.state}${m.last_heard ? " · " + m.last_heard : ""}`}), c)); });
     const dg = act.diag || {}; $("#dg-kv").innerHTML = "";
-    const order = [["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
+    const order = [["frames_muted","Frames muted (damaged)"],["last_metric","Last frame error metric"],["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
       ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
       ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
     if (w.daxiq_note) $("#dg-kv").append(el("div", {text: "Action needed"}), el("div", {class: "mono", text: w.daxiq_note}));

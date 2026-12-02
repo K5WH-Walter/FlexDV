@@ -226,6 +226,8 @@ def test_waveform_m17_over_mock_radio(cfg):
     assert any("underlying_mode=DIGU" in c for c in radio.commands)
     assert "filt 0 200 10000" in radio.commands              # slice filter opened on mode select
     assert "transmit set filter_low=100 filter_high=10000" in radio.commands   # global TX filter opened
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands           # dial shows the channel
+    assert "slice set 0 xit_on=0 xit_freq=0" in radio.commands               # operator's XIT restored
     assert any(c.startswith("transmit set filter_low=") and "10000" not in c for c in radio.commands)  # and restored
     assert not any("depth=8" in c or "low_cut" in c or "high_cut" in c for c in radio.commands)
     assert any(c.startswith("waveform set FlexDV-M17 udpport=") for c in radio.commands)
@@ -340,7 +342,7 @@ def test_raw_packet_capture(cfg):
 
 
 def test_m17_receive_via_daxiq(cfg):
-    """DAX IQ from the operator's own panadapter (channel 4), channel 3 kHz off the
+    """DAX IQ from the operator's own panadapter (channel 4), channel 2 kHz off the
     pan centre, 48 kS/s little-endian -> shift, decimate, FM demod -> M17 heard."""
     from flexdv.dsp import FmSubcarrier
 
@@ -351,8 +353,8 @@ def test_m17_receive_via_daxiq(cfg):
         src.encode_voice(0.3 * np.sin(2 * np.pi * 400 * (t + k * 0.02)))
     src.end_tx()
     bb = src.modulator.read(len(src.modulator), pad=False)
-    # channel = slice 441.350 + 5 kHz = 441.355; pan centre 441.352 -> signal at +3 kHz in the IQ
-    iq = FmSubcarrier(fc=-3000.0, hz_per_unit=1600.0, fs=48000.0, amp=0.3).modulate_iq(np.repeat(bb, 2))
+    # channel = dial 441.350 (XIT handles TX); pan centre 441.352 -> signal at -2 kHz in the IQ
+    iq = FmSubcarrier(fc=2000.0, hz_per_unit=1600.0, fs=48000.0, amp=0.3).modulate_iq(np.repeat(bb, 2))
     rng = np.random.default_rng(9)
     iq = (iq + 0.01 * (rng.standard_normal(len(iq)) + 1j * rng.standard_normal(len(iq)))).astype(np.complex64)
 
@@ -384,7 +386,7 @@ def test_m17_receive_via_daxiq(cfg):
     assert "set DAX IQ channel 4" in note_before and not started_before   # waits for the operator
     assert "stream create type=dax_iq daxiq_channel=4" in cmds
     assert not any(c.startswith("display pan c") or c == "client gui" for c in cmds)   # never again
-    assert abs(eng.iq_demod.offset_hz - 3000) < 1 and eng.iq_demod.little_endian is True
+    assert abs(eng.iq_demod.offset_hz + 2000) < 1 and eng.iq_demod.little_endian is True
     assert desc["daxiq"]["packets"] > 100 and desc["daxiq_note"] == ""
     assert eng.status.last_heard == "K5WH", eng.diag
     assert eng.diag["frames_ok"] >= 15                          # 30 x 20 ms voice = 16 M17 frames sent
@@ -407,7 +409,7 @@ def test_second_digital_slice_is_left_alone(cfg):
         return before_stop, active
     cmds, active = asyncio.run(go())
     assert active == 0
-    assert not any(c.startswith("slice set") for c in cmds)    # neither slice's mode is touched
+    assert not any(c.startswith("slice set") and "mode=" in c for c in cmds)   # neither slice's mode is touched
 
 
 def test_slow_stream_create_opens_exactly_one_stream(cfg):
@@ -450,3 +452,24 @@ def test_udpport_first_and_silent_daxiq_is_dropped(cfg):
     assert cmds.index(f"client udpport {cmds[cmds.index(next(c for c in cmds if c.startswith('client udpport')))].split()[-1]}") < first_wf
     assert "stream remove 0x20000004" in cmds and not ext and rx is None and "no data" in note
     assert sum(c.startswith("stream create") for c in cmds) == 1
+
+
+def test_damaged_frames_are_muted_not_played(cfg):
+    """A frame that passes the gate but with a poor metric becomes silence (the 'squeak')."""
+    from flexdv.modes import m17 as m17mod
+    e = M17Engine(WaveformContext(cfg))
+    src = M17Engine(WaveformContext(cfg))
+    src.start_tx()
+    t = np.arange(160) / 8000
+    for k in range(10):
+        src.encode_voice(0.3 * np.sin(2 * np.pi * 400 * (t + k * 0.02)))
+    src.end_tx()
+    bb = src.modulator.read(len(src.modulator), pad=False)
+    old = m17mod.MUTE_METRIC
+    m17mod.MUTE_METRIC = -1                       # treat every frame as damaged
+    try:
+        e.demodulate(bb)
+    finally:
+        m17mod.MUTE_METRIC = old
+    assert e.diag["frames_ok"] >= 4 and e.diag["frames_muted"] == e.diag["frames_ok"]
+    assert float(np.max(np.abs(e.speaker.read(len(e.speaker), pad=False)))) < 1e-6

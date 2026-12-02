@@ -52,8 +52,11 @@ So FlexDV registers its modes on **DIGU** and does the FM itself. Each signal
 is generated as complex FM at -5 kHz and demodulated in software. While a FlexDV mode is
 selected, the transmit filter opens to 100-10000 Hz, then goes back to your setting.
 
-**Tune the slice 5 kHz below the digital channel.** The Status tab shows the
-channel frequency.
+**The dial shows the channel (v0.3.5).** Because only one side reaches the air,
+the signal is generated 5 kHz above the transmit carrier. While a FlexDV mode is
+selected, FlexDV sets the slice's **XIT to -5 kHz**, which puts the transmission
+exactly on the dial frequency. Your own XIT comes back when you leave the mode.
+Receive comes from DAX IQ and is demodulated at the dial frequency.
 
 **Receive uses DAX IQ (v0.3.2).** Raw packet captures showed the waveform *receive*
 stream delivers only 16 usable I/Q samples per 128-sample packet. That's enough for

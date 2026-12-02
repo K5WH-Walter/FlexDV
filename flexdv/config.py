@@ -111,7 +111,8 @@ DEFAULTS: dict[str, Any] = {
         "rf": {
             "destination": "@ALL",  # @ALL broadcast, a callsign, or "M17-XXX C"
             "can": 0,               # channel access number 0-15
-            "offset_hz": 5000,      # M17 signal sits this far above the slice frequency
+            "offset_hz": 5000,      # M17 signal sits this far above the transmit carrier
+            "dial_is_channel": True,  # use XIT so the dial shows the M17 channel frequency
             "rx_source": "daxiq",   # daxiq | waveform
             "repeater_offset_khz": 0,
         },

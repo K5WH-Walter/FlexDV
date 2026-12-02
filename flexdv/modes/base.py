@@ -152,6 +152,9 @@ class ModeEngine:
     def wants_daxiq(self) -> bool:
         return False
 
+    def xit_hz(self) -> int:
+        return 0
+
     def tx_packet(self, mic: np.ndarray) -> np.ndarray:
         try:
             self._txq.put_nowait(mic)

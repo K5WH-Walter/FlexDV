@@ -19,6 +19,10 @@ from .fsk4 import FskDemodulator, FskModulator
 
 log = logging.getLogger("flexdv.m17")
 
+# Viterbi path metric above which a stream frame's voice is muted rather than played.
+# Clean frames measure well under 0.5 M in the tests; garbage starts around 2 M.
+MUTE_METRIC = 900_000
+
 
 class M17Engine(ModeEngine):
     """M17 over a DIGU slice with the FM done in software.
@@ -149,7 +153,14 @@ class M17Engine(ModeEngine):
                     self.status.state = "rx"
                     self.status.signal_quality = fr.score
                     self._late_entry(cnt, lich)
-                    self.play_voice(np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])]))
+                    d["last_metric"] = int(err)
+                    if err > MUTE_METRIC:
+                        # Borderline frame: Codec2 turns damaged bits into a squeak, so play
+                        # 40 ms of silence instead (keeps the audio timing).
+                        d["frames_muted"] = d.get("frames_muted", 0) + 1
+                        self.play_voice(np.zeros(320, dtype=np.float32))
+                    else:
+                        self.play_voice(np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])]))
                     if fn & 0x8000:
                         self.status.state = "idle"
                         self._rx_lsf_ok = False
@@ -185,7 +196,15 @@ class M17Engine(ModeEngine):
         return self.fm.demodulate(audio)
 
     def channel_offset_hz(self) -> float:
-        return self.fm.fc
+        """Where the M17 channel sits relative to the slice (dial) frequency."""
+        return 0.0 if self.dial_is_channel() else self.fm.fc
+
+    def dial_is_channel(self) -> bool:
+        return bool(self.ctx.config.get("m17", "rf", "dial_is_channel", default=True))
+
+    def xit_hz(self) -> int:
+        """Transmit offset that puts our +fc signal on the dial frequency (0 = leave XIT alone)."""
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
 
     def wants_daxiq(self) -> bool:
         c = self.ctx.config

@@ -30,6 +30,8 @@ class SliceState:
     filter_hi: str = ""
     pan: str = ""
     rxant: str = ""
+    xit_on: str = "0"
+    xit_freq: str = "0"
 
 
 @dataclass
@@ -99,6 +101,7 @@ class Waveform:
         self.daxiq = None                        # DaxIqReceiver while a mode receives via DAX IQ
         self._daxiq_starting = False
         self._daxiq_disabled = False
+        self._saved_xit: tuple | None = None
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -140,6 +143,7 @@ class Waveform:
             await self.api.command(f"slice set {self.active_slice} mode=FM")
         await self._restore_rfpower()
         await self._restore_txfilter()
+        await self._restore_xit()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
@@ -256,6 +260,10 @@ class Waveform:
             self._daxiq_check()
         if "rxant" in kv:
             s.rxant = kv["rxant"]
+        if "xit_on" in kv and self._saved_xit is None:
+            s.xit_on = kv["xit_on"]
+        if "xit_freq" in kv and self._saved_xit is None:
+            s.xit_freq = kv["xit_freq"]
         if "filter_lo" in kv or "filter_hi" in kv:
             s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             if sid == self.active_slice:
@@ -287,6 +295,7 @@ class Waveform:
             asyncio.ensure_future(self._stop_daxiq())
             asyncio.ensure_future(self._restore_rfpower())
             asyncio.ensure_future(self._restore_txfilter())
+            asyncio.ensure_future(self._restore_xit())
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
@@ -309,8 +318,32 @@ class Waveform:
         on mode select and the radio answered none of them within 5 s."""
         await self._set_slice_filter(sid, eng)
         await self._open_txfilter(eng)
+        await self._set_xit(sid, eng)
         if self.active_mode == eng.short:
             self._daxiq_check()
+
+    async def _set_xit(self, sid: int, eng) -> None:
+        """The radio transmits only one side of the waveform signal, so it's generated
+        at +5 kHz; XIT -5 kHz moves it back onto the dial frequency."""
+        xit = eng.xit_hz()
+        if not xit:
+            return
+        s = self.slices.get(sid)
+        if self._saved_xit is None and s is not None:
+            self._saved_xit = (sid, s.xit_on, s.xit_freq)
+        code, msg = await self.api.command(f"slice set {sid} xit_on=1 xit_freq={xit}")
+        if code:
+            log.warning("XIT %d Hz refused (%08x %s): the signal will be %d Hz above the dial",
+                        xit, code, msg, -xit)
+        else:
+            log.info("XIT set to %d Hz on slice %d so the dial shows the %s channel", xit, sid, eng.short)
+
+    async def _restore_xit(self) -> None:
+        if self._saved_xit is not None:
+            sid, on, freq = self._saved_xit
+            self._saved_xit = None
+            await self.api.command(f"slice set {sid} xit_on={on} xit_freq={freq}")
+            log.info("XIT on slice %d restored (on=%s, %s Hz)", sid, on, freq)
 
     # ---- DAX IQ receive --------------------------------------------------
     def _daxiq_check(self) -> None:
