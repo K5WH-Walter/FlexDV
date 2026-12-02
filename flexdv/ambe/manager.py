@@ -46,6 +46,9 @@ class AmbeManager:
         # a reset takes the chip ~1 s; everything else answers in a few ms
         timeout = 1.5 if len(pkt) >= 5 and pkt[3] == dv3000.TYPE_CTRL and pkt[4] == dv3000.F_RESET else 0.3
         with dev.lock:
+            flush = getattr(dev.t, "flush_input", None)
+            if flush:
+                flush()
             dev.t.write(pkt)
             r = dev.t.read_packet(timeout)
         dev.profile = None          # the remote side set the rate; don't trust our cache

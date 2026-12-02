@@ -883,3 +883,63 @@ def test_dstar_slow_vocoder_drops_late_frames_instead_of_stretching(cfg):
     played = len(dev.decoded)
     assert rx.diag.get("late_drops", 0) > 0 and played < 90
     assert played > 50                      # but most still played
+
+
+class _LateStick:
+    """DV3000 stand-in whose replies can be delayed past the driver's timeout."""
+    kind = "usb"
+
+    def __init__(self):
+        self.inbox = []           # replies "on the wire", with the time they become readable
+        self.delay_next = 0.0
+
+    def _reply(self, data):
+        t = data[3]
+        if t == dv3000.TYPE_CTRL:
+            f = data[4]
+            return dv3000.packet(0, bytes([dv3000.F_READY if f == dv3000.F_RESET else f]) + b"\x00")
+        if t == dv3000.TYPE_SPEECH:
+            return dv3000.channel_packet(72, bytes(range(9)))
+        return dv3000.packet(dv3000.TYPE_SPEECH, bytes([0, 160]) + b"\x10\x00" * 160)
+
+    def write(self, data):
+        import time as _t
+        self.inbox.append((_t.monotonic() + self.delay_next, self._reply(data)))
+        self.delay_next = 0.0
+
+    def flush_input(self):
+        import time as _t
+        now = _t.monotonic()
+        self.inbox = [(t, r) for t, r in self.inbox if t > now]   # only what has arrived is flushed
+
+    def read_packet(self, timeout):
+        import time as _t
+        end = _t.monotonic() + timeout
+        while True:
+            now = _t.monotonic()
+            for i, (t, r) in enumerate(self.inbox):
+                if t <= now:
+                    del self.inbox[i]
+                    return r
+            if now >= end:
+                return None
+            _t.sleep(0.002)
+
+    def close(self):
+        pass
+
+
+def test_dv3000_recovers_from_a_late_reply():
+    """v0.4.5: one late reply put every later exchange off by one: voice stopped both ways."""
+    import time as _t
+    stick = _LateStick()
+    dev = dv3000.DV3000(stick)
+    assert dev.open()
+    dev.set_profile("DSTR")
+    stick.delay_next = 0.15                       # this reply comes after the 0.1 s timeout
+    assert dev.decode(bytes(9)) is None
+    _t.sleep(0.1)                                 # ...and is sitting in the buffer now
+    for _ in range(20):                           # every exchange after it must still line up
+        assert dev.encode(np.zeros(160)) == bytes(range(9))
+        pcm = dev.decode(bytes(9))
+        assert pcm is not None and len(pcm) == 160

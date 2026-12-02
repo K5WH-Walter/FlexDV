@@ -118,6 +118,13 @@ class SerialTransport:
     def write(self, data: bytes) -> None:
         self.ser.write(data)
 
+    def flush_input(self) -> None:
+        self.buf.clear()
+        try:
+            self.ser.reset_input_buffer()
+        except Exception:
+            pass
+
     def read_packet(self, timeout: float) -> bytes | None:
         end = time.monotonic() + timeout
         while True:
@@ -149,6 +156,15 @@ class UdpTransport:
 
     def write(self, data: bytes) -> None:
         self.sock.sendto(data, self.addr)
+
+    def flush_input(self) -> None:
+        self.sock.setblocking(False)
+        try:
+            while self.sock.recv(2048):
+                pass
+        except (BlockingIOError, OSError):
+            pass
+        self.sock.setblocking(True)
 
     def read_packet(self, timeout: float) -> bytes | None:
         self.sock.settimeout(timeout)
@@ -241,13 +257,45 @@ class DV3000:
         self.profile: str | None = None
         self.product = ""
         self.version = ""
+        self.fails = 0
+        self.stale = 0
 
-    def _xfer(self, data: bytes, timeout: float = 0.5) -> bytes | None:
+    def _xfer(self, data: bytes, timeout: float = 0.5, want: int | None = None) -> bytes | None:
+        """One request, one reply.  A reply that arrived after an earlier request
+        timed out would otherwise be taken as the answer to this one, and every
+        exchange after it would be off by one (v0.4.5: voice stopped both ways
+        after a few minutes).  So: drop anything stale, and skip replies of the
+        wrong type."""
+        flush = getattr(self.t, "flush_input", None)
+        if flush:
+            flush()
         self.t.write(data)
-        return self.t.read_packet(timeout)
+        end = time.monotonic() + timeout
+        while True:
+            r = self.t.read_packet(max(0.0, end - time.monotonic()))
+            if r is None:
+                return None
+            if want is None or (len(r) > 3 and r[3] == want):
+                return r
+            self.stale += 1
 
     def _ctrl(self, payload: bytes, timeout: float = 0.5) -> bytes | None:
-        return self._xfer(packet(TYPE_CTRL, payload), timeout)
+        return self._xfer(packet(TYPE_CTRL, payload), timeout, TYPE_CTRL)
+
+    def _result(self, ok: bool) -> None:
+        """Count consecutive failures; after half a second of them, reset the chip."""
+        if ok:
+            self.fails = 0
+            return
+        self.fails += 1
+        if self.fails == 25:
+            log.warning("AMBE: %d failed exchanges in a row (stale replies skipped so far: %d); resetting the stick",
+                        self.fails, self.stale)
+            prof = self.profile
+            self.profile = None
+            if self.open() and prof:
+                self.set_profile(prof)
+            self.fails = 0
 
     def open(self) -> bool:
         with self.lock:
@@ -282,16 +330,18 @@ class DV3000:
     def encode(self, pcm8k: np.ndarray) -> bytes | None:
         """160 samples of 8 kHz audio -> AMBE channel bits (packed, MSB first)."""
         with self.lock:
-            r = self._xfer(speech_packet(pcm8k), 0.1)
-        if not r or r[3] != TYPE_CHAN:
+            r = self._xfer(speech_packet(pcm8k), 0.1, TYPE_CHAN)
+        self._result(bool(r))
+        if not r:
             return None
         nbits = r[5]
         return r[6:6 + (nbits + 7) // 8]
 
     def decode(self, ambe: bytes) -> np.ndarray | None:
         with self.lock:
-            r = self._xfer(channel_packet(self.bits, ambe), 0.1)
-        if not r or r[3] != TYPE_SPEECH:
+            r = self._xfer(channel_packet(self.bits, ambe), 0.1, TYPE_SPEECH)
+        self._result(bool(r))
+        if not r:
             return None
         n = r[5]
         return np.frombuffer(r[6:6 + 2 * n], dtype=">i2").astype(np.float32) / 32768.0
