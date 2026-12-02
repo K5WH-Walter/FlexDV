@@ -1,0 +1,203 @@
+"""D-STAR over a DIGU slice: GMSK 4800 bps with the FM done in software
+(same plan as M17), AMBE voice on the DVSI stick.
+
+RF TX: mic -> DV3000 (D-STAR AMBE, 72 bits) -> voice frames + slow data ->
+       GMSK -> FM at +5 kHz -> XIT -5 kHz puts it on the dial frequency.
+RF RX: waveform stream -> FM discriminator -> GMSK receiver -> header /
+       voice frames -> DV3000 -> speaker.
+Network receive (DExtra/XLX) is unchanged; network transmit comes later.
+"""
+from __future__ import annotations
+
+import logging
+import time
+
+import numpy as np
+
+from . import dstarlib as D
+from .ambe_base import AmbeEngine
+from .gmsk import DStarReceiver, GmskModulator
+
+log = logging.getLogger("flexdv.dstar")
+
+HZ_PER_UNIT = 1200.0          # GMSK h = 0.5 at 4800 bps: +-1.2 kHz deviation
+
+
+def _clean_call(s: str) -> str:
+    return s.strip().upper()
+
+
+class DstarEngine(AmbeEngine):
+    short, name, config_key, profile = "DSTR", "D-STAR", "dstar", "DSTR"
+    underlying = "DIGU"
+    symbol_rate = 4800
+    rx_filter = (200, 10000)         # slice filter: the channel sits at +5 kHz
+    tx_filter = (100, 10000)         # radio's global transmit filter while D-STAR is selected
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        from ..dsp import FmSubcarrier
+        self.fm = FmSubcarrier(fc=float(self._rf("offset_hz", 5000)), hz_per_unit=HZ_PER_UNIT, amp=0.7)
+        self.rx = DStarReceiver()
+        self.gmsk = GmskModulator()
+        self.slow_rx = D.SlowDataRx()
+        self._fidx = 0
+        self._slow_tx: D.SlowDataTx | None = None
+        self._rx_header: D.Header | None = None
+        self._last_frame = 0.0
+        self.diag.update({"headers_ok": 0, "frames_rx": 0, "syncs_lost": 0, "late_entry": 0,
+                          "ambe_missing": 0, "last_quality": 0.0})
+
+    def _rf(self, key, default=None):
+        return self.ctx.config.get("dstar", "rf", key, default=default)
+
+    def implemented(self) -> dict:
+        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": True}
+
+    # ---- header from the configuration ----------------------------------
+    def tx_header(self) -> D.Header:
+        rpt1 = self._rf("rpt1", "") or ""
+        rpt2 = self._rf("rpt2", "") or ""
+        repeater = bool(rpt1.strip())
+        return D.Header(flags=bytes((0x40 if repeater else 0x00, 0, 0)),
+                        rpt2=rpt2 if repeater else "DIRECT",
+                        rpt1=rpt1 if repeater else "DIRECT",
+                        ur=self._rf("urcall", "CQCQCQ") or "CQCQCQ",
+                        my1=self.ctx.callsign, my2=self._rf("my_suffix", "") or "")
+
+    # ---- transmit -------------------------------------------------------------
+    def on_tx_start(self) -> None:
+        if self.network_mode:
+            self.status.detail = "D-STAR network transmit is not available yet"
+            return
+        h = self.tx_header()
+        self._slow_tx = D.SlowDataTx(h, self._rf("message", "") or "FlexDV")
+        self._fidx = 0
+        r = self.ctx.config.get("radio", default={})
+        self.gmsk = GmskModulator(level=10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
+                                  invert=bool(r.get("tx_invert")))
+        pre = max(16, int(float(self._rf("preamble_ms", 300)) * 4.8 / 8))   # bytes of 0xAA
+        bits = np.concatenate([D.preamble_bits(pre), D.frame_sync_bits(), D.encode_header(h)])
+        self.modulator.write(self.gmsk(bits))
+        self.status.detail = f"TX {h.my1}/{h.my2.strip() or '-'} -> {h.ur.strip()}"
+        if self._dev() is None:
+            self.status.detail += " (no AMBE stick: sending silence)"
+
+    def encode_voice(self, pcm8k: np.ndarray) -> None:
+        if self.network_mode:
+            return
+        ambe = self._ambe("encode", pcm8k)
+        if ambe is None or len(ambe) != 9:
+            self.diag["ambe_missing"] += 1
+            ambe = D.NULL_AMBE
+        self._send_frame(ambe)
+
+    def _ambe(self, op: str, arg):
+        """encode/decode on the stick; if the link to it drops (radio relay
+        restarted, USB pulled), forget it and look again in the background."""
+        dev = self._dev()
+        if dev is None:
+            return None
+        try:
+            return getattr(dev, op)(arg)
+        except OSError as e:
+            if time.monotonic() - getattr(self, "_ambe_fail", 0.0) > 5:
+                self._ambe_fail = time.monotonic()
+                log.warning("AMBE stick connection lost (%s); searching again", e)
+                self.ctx.ambe.reset()
+                self.on_activate()
+            return None
+
+    def _send_frame(self, ambe9: bytes) -> None:
+        sf, k = divmod(self._fidx, D.SUPERFRAME)
+        slow = b""
+        if k and self._slow_tx is not None:
+            blk = self._slow_tx.block_for(sf)
+            slow = blk[3 * (k - 1):3 * k]
+        self.modulator.write(self.gmsk(D.voice_frame(ambe9, slow or D.NULL_SLOW, self._fidx)))
+        self._fidx += 1
+
+    def on_tx_end(self) -> None:
+        if self.network_mode or self._slow_tx is None:
+            return
+        self.modulator.write(self.gmsk(D.end_bits()))
+        self.modulator.write(self.gmsk.flush())
+        self._slow_tx = None
+
+    # ---- receive (RF) ---------------------------------------------------------
+    def demodulate(self, disc: np.ndarray) -> None:
+        if self.network_mode:
+            return
+        d = self.diag
+        for ev in self.rx.process(disc):
+            if ev.kind == "header":
+                h = D.Header.from_bytes(ev.data)
+                d["headers_ok"] += 1
+                self._start_over(h)
+            elif ev.kind == "voice":
+                if self.status.state != "rx":                 # joined without a header
+                    d["late_entry"] += 1
+                    self._start_over(None)
+                d["frames_rx"] += 1
+                d["last_quality"] = round(ev.quality, 2)
+                self.status.signal_quality = min(1.0, ev.quality)
+                self.slow_rx.add(ev.slow, ev.index)
+                self._late_heard()
+                self._last_frame = time.monotonic()
+                pcm = self._ambe("decode", ev.data)
+                if pcm is None:
+                    d["ambe_missing"] += 1
+                    continue
+                if pcm is not None:
+                    self.play_voice(pcm)
+            elif ev.kind in ("end", "lost"):
+                if ev.kind == "lost":
+                    d["syncs_lost"] += 1
+                self.status.state = "idle"
+                self._rx_header = None
+                self.new_over()
+
+    def _start_over(self, h: D.Header | None) -> None:
+        self.status.state = "rx"
+        self.slow_rx.reset()
+        self._rx_header = h
+        self.new_over()
+        if h is not None:
+            self._heard_header(h)
+
+    def _heard_header(self, h: D.Header) -> None:
+        my = _clean_call(h.my1) + (("/" + _clean_call(h.my2)) if _clean_call(h.my2) else "")
+        self.heard(my, _clean_call(h.ur))
+        log.info("D-STAR header: MY %s/%s UR %s RPT1 %s RPT2 %s", h.my1, h.my2, h.ur, h.rpt1, h.rpt2)
+
+    def _late_heard(self) -> None:
+        if self._rx_header is None:
+            h = self.slow_rx.header()
+            if h is not None:
+                self._rx_header = h
+                self._heard_header(h)
+        msg = self.slow_rx.message()
+        if msg is not None and msg != self.status.detail:
+            self.status.detail = msg
+
+    # ---- software FM on the DIGU I/Q stream (as M17) ------------------------------
+    def shape_tx(self, baseband):
+        return self.fm.modulate_iq(baseband) if len(baseband) else baseband
+
+    def shape_rx(self, audio):
+        return self.fm.demodulate(audio)
+
+    def dial_is_channel(self) -> bool:
+        return bool(self._rf("dial_is_channel", True))
+
+    def channel_offset_hz(self) -> float:
+        return 0.0 if self.dial_is_channel() else self.fm.fc
+
+    def xit_hz(self) -> int:
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
+
+    def rit_hz(self) -> int:
+        return -int(round(self.fm.fc)) if self.dial_is_channel() else 0
+
+    def wants_daxiq(self) -> bool:
+        return False

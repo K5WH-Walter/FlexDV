@@ -38,6 +38,8 @@ class WebServer:
                 return await self._send(writer, 413, {"error": "too large"})
             if n:
                 body = await reader.readexactly(n)
+            if method == "GET" and path.split("?")[0] == "/api/ambe-stream":
+                return await self._ambe_stream(reader, writer, writer.get_extra_info("peername"))
             await self._route(writer, method, path.split("?")[0], body)
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, ValueError, ConnectionError):
             pass
@@ -49,6 +51,37 @@ class WebServer:
                 writer.close()
             except Exception:
                 pass
+
+    async def _ambe_stream(self, reader, writer, peer) -> None:
+        """Raw DV3000 packets both ways: lets FlexDV on a Pi use the stick in the radio."""
+        from ..ambe import dv3000
+        app = self.app
+        if not app.relay_enabled():
+            return await self._send(writer, 403, {"error": "this FlexDV is not an AMBE relay"})
+        dev = await asyncio.get_running_loop().run_in_executor(None, app.ctx.ambe.locate)
+        if dev is None or getattr(dev.t, "kind", "") != "usb":
+            return await self._send(writer, 503, {"error": "no AMBE stick on this FlexDV's USB"})
+        writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: flexdv-ambe\r\nConnection: Upgrade\r\n\r\n")
+        await writer.drain()
+        who = f"{peer[0] if peer else '?'} (tunnel)"
+        log.info("AMBE relay: %s connected", who)
+        loop = asyncio.get_running_loop()
+        buf = bytearray()
+        try:
+            while True:
+                chunk = await reader.read(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                for pk in dv3000.split_packets(buf):
+                    app.ctx.ambe.clients[who] = __import__("time").time()
+                    r = await loop.run_in_executor(None, app.ctx.ambe.relay, pk)
+                    if r:
+                        writer.write(r)
+                        await writer.drain()
+        except ConnectionError:
+            pass
+        log.info("AMBE relay: %s disconnected", who)
 
     async def _route(self, w, method: str, path: str, body: bytes) -> None:
         app = self.app

@@ -19,13 +19,13 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
 
-## Status of this build (v0.1.0)
+## Status of this build
 
 | Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
 |---|---|---|---|---|---|
 | **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
 | DMR | Phase 2 | Phase 2 | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
-| D-STAR | Phase 2 | Phase 2 | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
+| **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
 | YSF | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
 | NXDN | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
 
@@ -105,6 +105,21 @@ the same way.
 4. Open the configuration page at `http://<pi-address>:8017/`. FlexDV starts at boot.
    Log: `journalctl -u flexdv -f`. Update: run the same command again.
 
+### AMBE stick plugged into the radio (FlexDV on the Pi)
+
+D-STAR, DMR, Fusion and NXDN need the DVSI stick for every voice frame. If the stick
+is in the radio's USB port while FlexDV runs on the Pi:
+
+1. Install the FlexDV waveform package in the radio as well (SmartSDR → Waveforms).
+   Inside the radio it starts as an **AMBE relay only**: it registers no modes, so it
+   doesn't clash with the Pi. Its page at `http://<radio-ip>:8017/` shows "AMBE relay".
+2. On the Pi's page, AMBE vocoder: set **Network host** to the radio's IP address.
+   FlexDV tries the AMBEserver port (UDP 2460) first, then a tunnel over port 8017.
+3. Press **Search for stick now**. The header should show `AMBE: FlexDV relay ...`.
+
+If the radio doesn't let the container see the USB stick, plug the stick into the Pi
+instead. It's found automatically.
+
 ### Docker on a Pi or PC (alternative)
 
 ```
@@ -138,9 +153,10 @@ These slot into `flexdv/modes/ambe_modes.py`. Each fills in `send_ambe()` (frame
 modulate) and `demodulate()`. The modem pieces in `modes/fsk4.py` already handle
 sync search, gain and offset tracking, and pulse shaping at a whole number of samples per symbol.
 
-- **D-STAR**: GMSK 4800 (BT 0.5), header with convolutional FEC, interleaving and
-  scrambling, 9-byte AMBE + 3-byte slow-data frames. The source to port is FlexRadio's
-  GPL ThumbDV waveform in `n5ac/smartsdr-dsp` (branch `thumbDV_support`).
+- **D-STAR**: done for RF (v0.4.0). `modes/dstarlib.py` (header FEC, interleave and
+  scramble tables from MMDVM, verified bit-exact against MMDVM's own encoder),
+  `modes/gmsk.py` (GMSK BT 0.35 modem and sync-tracking receiver with late entry),
+  `modes/dstar.py` (engine). Network transmit is next.
 - **DMR**: TDMA bursts on the chosen timeslot and color code, voice LC header with
   BPTC(196,96) and RS(12,9), embedded LC, and EMB QR(16,7). The same frame builder
   covers Brandmeister network TX.

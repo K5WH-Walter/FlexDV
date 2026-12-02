@@ -19,6 +19,7 @@ COPY flexdv /app/flexdv
 ENV PYTHONPATH=/app LIBM17=/usr/local/lib/libm17.so FLEXDV_CONFIG=/data/flexdv.json PYTHONUNBUFFERED=1
 VOLUME /data
 EXPOSE 8017/tcp
+EXPOSE 2460/udp
 
 LABEL com.flexradio.waveform.name=flexdv
 LABEL org.opencontainers.image.title="FlexDV" \

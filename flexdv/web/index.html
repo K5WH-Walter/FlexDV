@@ -79,6 +79,7 @@
 <header>
   <h1>Flex<span>DV</span></h1>
   <span class="pill" id="p-ver" title="FlexDV version">v-</span>
+  <span class="pill" id="p-role" style="display:none" title="This FlexDV only shares its AMBE stick">AMBE relay</span>
   <span class="pill" id="p-radio">radio: -</span>
   <span class="pill" id="p-mode">mode: -</span>
   <span class="pill" id="p-ambe">AMBE: -</span>
@@ -169,7 +170,7 @@
     <h2>D-STAR</h2>
     <div class="seg" data-op="dstar"></div>
     <div data-show="dstar:rf">
-      <p class="hint">Through the transverter to a D-STAR repeater or hotspot. To link a reflector, set URCALL to something like <span class="mono">REF030CL</span>, key up once, then return to <span class="mono">CQCQCQ</span>. <span class="mono">       U</span> unlinks.</p>
+      <p class="hint">Through the transverter to another D-STAR radio, a repeater or a hotspot. For simplex radio-to-radio, leave RPT1 and RPT2 blank (FlexDV sends DIRECT) and URCALL at CQCQCQ. The dial shows the D-STAR channel. To link a reflector through a repeater, set URCALL to something like <span class="mono">REF030CL</span>, key up once, then return to <span class="mono">CQCQCQ</span>. <span class="mono">       U</span> unlinks.</p>
       <div class="grid">
         <label>RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
         <label>RPT2 (gateway)<input data-k="dstar.rf.rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
@@ -177,6 +178,8 @@
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
         <label>Slow-data message<input data-k="dstar.rf.message" maxlength="20"></label>
         <label>Repeater offset (kHz)<input data-k="dstar.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Deviation trim. 0 dB = 1.2 kHz, the D-STAR standard.">TX level (dB)<input data-k="dstar.rf.tx_level_db" type="number" step="0.5"></label>
+        <label title="Bit sync sent before the header. Icom radios need about 250 ms; raise it if the other radio misses the start.">Preamble (ms)<input data-k="dstar.rf.preamble_ms" type="number" step="50" min="100" max="1000"></label>
       </div>
       <div class="quick" id="dstar-urcall"></div>
     </div>
@@ -272,13 +275,16 @@
 <section id="ambe">
   <div class="card">
     <h2>AMBE vocoder (DVSI stick)</h2>
-    <p class="hint">Needed for DMR, D-STAR, Fusion and NXDN. Auto looks for a stick in the radio's USB port first, then for AMBEserver on your PC or Pi.</p>
+    <p class="hint">Needed for DMR, D-STAR, Fusion and NXDN. Auto looks for a stick on this computer's USB first, then on the network host below.<br>
+      <b>Stick plugged into the Flex radio:</b> also install FlexDV in the radio (Waveform Manager). Inside the radio it only shares the stick (AMBE relay). Then put the radio's IP address in "Network host" here. FlexDV tries the AMBEserver port (UDP 2460) first, then the relay tunnel on port 8017.</p>
     <div class="grid">
-      <label>Location<select data-k="ambe.mode"><option value="auto">Auto</option><option value="usb">USB (radio)</option><option value="network">Network (AMBEserver)</option></select></label>
+      <label>Location<select data-k="ambe.mode"><option value="auto">Auto</option><option value="usb">USB on this computer</option><option value="network">Network (radio or AMBEserver)</option></select></label>
       <label>Serial port<input data-k="ambe.serial_port" placeholder="auto-scan"></label>
       <label>Baud (0 = auto)<input data-k="ambe.baud" type="number"></label>
-      <label>AMBEserver host<input data-k="ambe.server_host" placeholder="192.168.1.50"></label>
-      <label>AMBEserver port<input data-k="ambe.server_port" type="number"></label>
+      <label>Network host (radio IP or AMBEserver)<input data-k="ambe.server_host" placeholder="192.168.3.82"></label>
+      <label>AMBEserver UDP port<input data-k="ambe.server_port" type="number"></label>
+      <label>Network transport<select data-k="ambe.server_transport"><option value="auto">Auto</option><option value="udp">AMBEserver (UDP)</option><option value="tunnel">FlexDV relay (TCP 8017)</option></select></label>
+      <label title="auto: inside the radio FlexDV only shares the AMBE stick; on a Pi/PC it runs the waveform">This FlexDV's role<select data-k="radio.role"><option value="auto">Auto</option><option value="waveform">Waveform</option><option value="ambe_relay">AMBE relay only</option></select></label>
     </div>
     <div class="row" style="margin-top:12px"><button class="btn" id="ambe-scan" type="button">Search for stick now</button><span id="ambe-state" class="mono"></span></div>
   </div>
@@ -468,6 +474,8 @@ async function poll() {
     const s = await (await fetch("/api/status")).json();
     const w = s.waveform || {};
     $("#p-ver").textContent = "v" + s.version;
+    const pr = $("#p-role"); pr.style.display = s.role === "ambe_relay" ? "" : "none";
+    if (s.role === "ambe_relay") pr.textContent = "AMBE relay" + (s.ambe.relay_clients && s.ambe.relay_clients.length ? ": " + s.ambe.relay_clients.join(", ") : " (no clients yet)");
     const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
     $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` : "none");
     $("#p-mode").className = "pill" + (w.active_mode ? " on" : "");

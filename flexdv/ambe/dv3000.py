@@ -137,6 +137,73 @@ class UdpTransport:
         return f"AMBEserver {self.addr[0]}:{self.addr[1]}"
 
 
+class TunnelTransport:
+    """DV3000 packets over a TCP connection to another FlexDV's web port
+    (GET /api/ambe-stream switches the connection to raw packets).  Used to
+    reach a stick plugged into the radio, whose waveform container is known to
+    pass the web port (8017) through to the LAN."""
+    kind = "network"
+
+    def __init__(self, host: str, port: int = 8017, timeout: float = 3.0):
+        self.host, self.port = host, port
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock.sendall(f"GET /api/ambe-stream HTTP/1.1\r\nHost: {host}\r\n"
+                          "Upgrade: flexdv-ambe\r\nConnection: Upgrade\r\n\r\n".encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.sock.recv(1024)
+            if not chunk:
+                raise OSError("relay closed the connection")
+            head += chunk
+            if len(head) > 4096:
+                raise OSError("bad relay reply")
+        status, _, rest = head.partition(b"\r\n\r\n")
+        if b" 101 " not in status.split(b"\r\n")[0]:
+            raise OSError(status.split(b"\r\n")[0].decode(errors="replace") or "relay refused")
+        self.buf = bytearray(rest)
+
+    def write(self, data: bytes) -> None:
+        self.buf.clear()                       # strictly request/response: drop late replies
+        self.sock.setblocking(False)
+        try:
+            while self.sock.recv(4096):
+                pass
+        except (BlockingIOError, OSError):
+            pass
+        self.sock.setblocking(True)
+        self.sock.sendall(data)
+
+    def read_packet(self, timeout: float) -> bytes | None:
+        end = time.monotonic() + timeout
+        while True:
+            pk = split_packets(self.buf)
+            if pk:
+                for extra in reversed(pk[1:]):
+                    self.buf[0:0] = extra
+                return pk[0]
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                return None
+            if not chunk:
+                raise OSError("relay closed the connection")
+            self.buf.extend(chunk)
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def __str__(self) -> str:
+        return f"FlexDV relay {self.host}:{self.port} (stick in the radio)"
+
+
 class DV3000:
     """Synchronous request/response vocoder.  Thread-safe."""
 
@@ -221,12 +288,26 @@ def scan_serial(port: str = "", baud: int = 0) -> DV3000 | None:
     return None
 
 
-def connect_network(host: str, port: int) -> DV3000 | None:
+def connect_network(host: str, port: int, transport: str = "auto", tunnel_port: int = 8017) -> DV3000 | None:
+    """AMBEserver-style UDP first, then the FlexDV relay tunnel on the web port."""
     if not host:
         return None
-    try:
-        dev = DV3000(UdpTransport(host, port))
-    except OSError as e:
-        log.warning("AMBEserver %s:%s unreachable: %s", host, port, e)
-        return None
-    return dev if dev.open() else None
+    if transport in ("auto", "udp"):
+        try:
+            dev = DV3000(UdpTransport(host, port))
+            if dev.open():
+                return dev
+            dev.close()
+            log.info("no AMBEserver answer on %s:%s/udp", host, port)
+        except OSError as e:
+            log.warning("AMBEserver %s:%s unreachable: %s", host, port, e)
+    if transport in ("auto", "tunnel"):
+        try:
+            dev = DV3000(TunnelTransport(host, tunnel_port))
+            if dev.open():
+                return dev
+            dev.close()
+            log.warning("FlexDV relay at %s:%s answered but the stick did not", host, tunnel_port)
+        except OSError as e:
+            log.info("no FlexDV relay at %s:%s: %s", host, tunnel_port, e)
+    return None

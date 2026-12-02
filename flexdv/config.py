@@ -29,6 +29,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "radio": {
         "address": "",             # blank = auto-discover over the LAN
+        "role": "auto",            # auto | waveform | ambe_relay (auto: relay when running inside the radio)
         "rx_volume_db": 0.0,
         "rx_pause_reduction_db": 20.0,
         "set_agc": True,            # put the slice AGC on slow / threshold 0 while in a FlexDV mode
@@ -46,8 +47,12 @@ DEFAULTS: dict[str, Any] = {
         "mode": "auto",            # auto | usb | network
         "serial_port": "",         # blank = scan /dev/ttyUSB*, /dev/ttyACM*
         "baud": 0,                 # 0 = try 460800, 230400, 921600
-        "server_host": "",         # AMBEserver on your PC / Pi
+        "server_host": "",         # AMBEserver, or the radio's IP when the stick is in the radio
         "server_port": 2460,
+        "server_transport": "auto",  # auto | udp (AMBEserver) | tunnel (FlexDV relay on the web port)
+        "tunnel_port": 8017,
+        "share_usb": False,        # also share this host's stick (relay) while running the waveform
+        "relay_udp_port": 2460,
     },
     "modes": {
         "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "M17": True,
@@ -89,6 +94,10 @@ DEFAULTS: dict[str, Any] = {
             "my_suffix": "",
             "message": "",         # 20-char slow-data text
             "repeater_offset_khz": 0,
+            "offset_hz": 5000,     # D-STAR signal is generated this far above the carrier
+            "dial_is_channel": True,  # XIT/RIT so the dial shows the D-STAR channel
+            "tx_level_db": 0.0,    # deviation trim (0 dB = 1.2 kHz)
+            "preamble_ms": 300,    # bit sync before the header (Icom radios like >= 250 ms)
         },
         "reflectors": [
             {"name": "REF030", "module": "C", "host": "", "port": 20001, "protocol": "dplus"},

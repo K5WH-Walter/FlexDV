@@ -99,6 +99,7 @@ class App:
         self.last_capture: bytes = b""
         self.last_capture_out: bytes = b""
         self.last_raw: bytes = b""
+        self.role = "waveform"
         self.log_lines = RING.lines
 
     def _engines(self):
@@ -192,23 +193,49 @@ class App:
             log.info("  %s stream %s: %d packets of %d bytes (length field %d words)", way, sid, c, n, lf)
         return {"ok": True, "packets": len(pk), "seq_gaps": seqgaps}
 
+    def relay_enabled(self) -> bool:
+        return self.role == "ambe_relay" or bool(self.config.get("ambe", "share_usb", default=False))
+
     def status(self) -> dict:
-        return {"version": __version__,
+        return {"version": __version__, "role": self.role,
                 "waveform": self.waveform.describe() if self.waveform else {"connected": False},
                 "modes": [e.describe() for e in self.engines],
                 "ambe": self.ctx.ambe.describe(),
                 "network": self.ctx.net.describe()}
 
+    async def _decide_role(self) -> str:
+        role = str(self.config.get("radio", "role", default="auto"))
+        if role in ("waveform", "ambe_relay"):
+            return role
+        # auto: inside the radio, receive through the waveform stream doesn't work
+        # (FLEX-8000), so the in-radio copy only shares the AMBE stick with the Pi
+        in_radio = os.environ.get("FLEXDV_IN_RADIO") == "1" or (
+            not (os.environ.get("SSDR_RADIO_ADDRESS") or self.config.get("radio", "address"))
+            and await radio_on_localhost())
+        return "ambe_relay" if in_radio else "waveform"
+
     async def run(self, web_port: int) -> None:
+        self.role = await self._decide_role()
         await WebServer(self, port=web_port).start()
         loop = asyncio.get_running_loop()
-        loop.run_in_executor(None, self.ctx.ambe.locate)
         stop = asyncio.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 loop.add_signal_handler(sig, stop.set)
             except NotImplementedError:
                 pass
+        if self.role == "ambe_relay":
+            log.info("AMBE relay role: sharing the AMBE stick on this host's USB with FlexDV on your Pi/PC "
+                     "(no waveforms registered). Set radio.role to 'waveform' to run the full waveform here.")
+            dev = await loop.run_in_executor(None, self.ctx.ambe.locate)
+            if dev is None or getattr(dev.t, "kind", "") != "usb":
+                log.warning("AMBE relay: no stick found on USB yet; plug it in and press Rescan")
+            self.ctx.ambe.start_udp_relay(int(self.config.get("ambe", "relay_udp_port", default=2460)))
+            await stop.wait()
+            return
+        loop.run_in_executor(None, self.ctx.ambe.locate)
+        if self.relay_enabled():
+            self.ctx.ambe.start_udp_relay(int(self.config.get("ambe", "relay_udp_port", default=2460)))
         while not stop.is_set():
             ip = os.environ.get("SSDR_RADIO_ADDRESS") or self.config.get("radio", "address")
             if not ip and await radio_on_localhost():

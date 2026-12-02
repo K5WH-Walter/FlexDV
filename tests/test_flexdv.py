@@ -573,3 +573,252 @@ def test_voice_gate_holds_through_long_pause(monkeypatch):
         clock[0] += 0.04; out.append(g(blk(-42 + rng.uniform(-4, 4))))
     late = np.concatenate(out[-100:])
     assert 10 * np.log10(np.mean(late ** 2)) < -42 - 25
+
+
+# ---------------- D-STAR ----------------
+# MMDVM's own txHeader() output (compiled from DStarTX.cpp) for MY K5WH/FLEX, UR CQCQCQ, DIRECT
+MMDVM_HEADER_K5WH = bytes.fromhex(
+    "80d37cf804c4c3810a4a14cab10b14ebb541b6612f64902d72b92a1b3fc13c99ff354485a582a8893d40760fb"
+    "a7cac8e2b6c79d6d5e1c839def9cae8029d2fb5ea04b2722030951c61ad4614ad74a7e19ae4cd")
+
+
+def test_dstar_header_matches_mmdvm_and_round_trips():
+    import numpy as np
+    from flexdv.modes import dstarlib as D
+    h = D.Header(my1="K5WH", my2="FLEX")
+    air = D.encode_header(h)
+    assert np.array_equal(air, D.bits_lsb(MMDVM_HEADER_K5WH)[4:664])
+    soft = 1.0 - 2.0 * air
+    soft[::23] *= -1                                        # ~29 channel bit errors
+    hb, _ = D.decode_header(soft)
+    assert D.Header.crc_ok(hb) and D.Header.from_bytes(hb).my1 == "K5WH"
+    # sync words as MMDVM correlates them
+    assert int("".join(map(str, D.FRAME_SYNC_BITS)), 2) == 0x557650
+    assert int("".join(map(str, D.DATA_SYNC_BITS)), 2) == 0xAAB468
+
+
+class _FakeAmbeDev:
+    profile = "DSTR"
+
+    def __init__(self):
+        self.n, self.decoded = 0, []
+
+    def set_profile(self, p):
+        self.profile = p
+
+    def encode(self, pcm):
+        self.n += 1
+        return bytes([(self.n * 7 + i) & 0xFF for i in range(8)]) + bytes([self.n >> 8])
+
+    def decode(self, ambe):
+        import numpy as np
+        self.decoded.append(bytes(ambe))
+        return np.zeros(160, np.float32)
+
+
+class _FakeAmbe:
+    def __init__(self):
+        self.dev, self.where = _FakeAmbeDev(), "fake"
+
+    def locate(self):
+        return self.dev
+
+
+def _dstar_air(cfg, n):
+    import numpy as np
+    from flexdv.modes.dstar import DstarEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeAmbe()
+    tx = DstarEngine(ctx)
+    tx.start_tx()
+    parts = []
+    for _ in range(n):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    return np.concatenate(parts)
+
+
+def _dstar_rx(cfg, bb, skip=0, noise=0.05, seed=1):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dstar import DstarEngine
+    rng = np.random.default_rng(seed)
+    x = np.interp(np.arange(len(bb)) - 0.4, np.arange(len(bb)), bb)       # sub-sample timing offset
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=1200.0, amp=0.5)            # +150 Hz frequency error
+    y = np.concatenate([np.zeros(2000, np.float32), np.real(fm.modulate_iq(x)).astype(np.float32),
+                        np.zeros(4000, np.float32)])
+    y = (y + noise * rng.standard_normal(len(y))).astype(np.float32)[skip:]
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeAmbe()
+    rx = DstarEngine(ctx)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    return rx, ctx.ambe.dev.decoded
+
+
+def test_dstar_rf_loopback(cfg):
+    cfg.update({"dstar": {"rf": {"my_suffix": "FLEX", "message": "Hello from FlexDV"}}})
+    bb = _dstar_air(cfg, 120)
+    rx, got = _dstar_rx(cfg, bb)
+    sent = [bytes([(i * 7 + j) & 0xFF for j in range(8)]) + bytes([i >> 8]) for i in range(1, 121)]
+    assert got == sent                                       # every AMBE frame, in order, bit-exact
+    assert rx.diag["headers_ok"] == 1
+    assert rx.status.last_heard == "K5WH/FLEX" and rx.status.last_heard_dest == "CQCQCQ"
+    assert rx.status.detail == "Hello from FlexDV"         # slow-data text
+    assert rx.status.state == "idle"                       # end of transmission seen
+
+
+def test_dstar_late_entry_gets_call_from_slow_data(cfg):
+    bb = _dstar_air(cfg, 200)
+    rx, got = _dstar_rx(cfg, bb, skip=30000)               # join 1.25 s in, header missed
+    assert rx.diag["headers_ok"] == 0 and rx.diag["late_entry"] == 1
+    assert len(got) > 100
+    assert rx.status.last_heard == "K5WH"
+
+
+def test_dstar_noise_gives_no_frames(cfg):
+    import numpy as np
+    from flexdv.modes.dstar import DstarEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeAmbe()
+    rx = DstarEngine(ctx)
+    y = (0.3 * np.random.default_rng(3).standard_normal(24000 * 20)).astype(np.float32)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    assert rx.diag["frames_rx"] == 0 and rx.diag["headers_ok"] == 0
+
+
+def test_dstar_repeater_header_fields(cfg):
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"rf": {"rpt1": "W5HN   B", "rpt2": "W5HN   G", "urcall": "CQCQCQ"}}})
+    h = DstarEngine(WaveformContext(cfg)).tx_header()
+    assert h.flags[0] == 0x40 and h.rpt1 == "W5HN   B" and h.rpt2 == "W5HN   G"
+    cfg.update({"dstar": {"rf": {"rpt1": "", "rpt2": ""}}})
+    h = DstarEngine(WaveformContext(cfg)).tx_header()
+    assert h.flags[0] == 0 and h.rpt1 == "DIRECT" and h.rpt2 == "DIRECT"
+
+
+def test_waveform_dstar_mode_select_sets_up_slice(cfg):
+    from flexdv.modes.dstar import DstarEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeAmbe()
+        eng = DstarEngine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.670000 "
+                     "agc_mode=med agc_threshold=65 in_use=1")
+        await asyncio.sleep(0.3)
+        radio.status("slice 0 mode=USB in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert any("mode=DSTR" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert "filt 0 200 10000" in radio.commands
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
+    assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands
+    assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands
+    assert "slice set 0 agc_mode=med agc_threshold=65" in radio.commands     # restored on leaving
+
+
+# ---------------- AMBE relay (stick in the radio, FlexDV on a Pi) ----------------
+class _UsbLikeUdp(dv3000.UdpTransport):
+    kind = "usb"          # pretend the fake DV3000 is on this host's USB
+
+
+def _relay_app(cfg, stick_port):
+    from flexdv.main import App
+    cfg.update({"radio": {"role": "ambe_relay"}})
+    app = App(cfg)
+    app.role = "ambe_relay"
+    dev = dv3000.DV3000(_UsbLikeUdp("127.0.0.1", stick_port))
+    assert dev.open()
+    app.ctx.ambe.dev, app.ctx.ambe.where = dev, "fake USB"
+    return app
+
+
+def test_ambe_relay_tunnel_over_web_port(cfg):
+    from flexdv.web.server import WebServer
+    stick = FakeAmbeServer()
+    stick.start()
+    app = _relay_app(cfg, stick.port)
+    result = {}
+
+    async def go():
+        ws = WebServer(app, host="127.0.0.1", port=0)
+        await ws.start()
+        port = ws._srv.sockets[0].getsockname()[1]
+        loop = asyncio.get_running_loop()
+
+        def client():
+            # what FlexDV on the Pi does with ambe.server_host = radio IP
+            dev = dv3000.connect_network("127.0.0.1", 9, transport="tunnel", tunnel_port=port)
+            result["product"] = dev.product if dev else None
+            if dev:
+                dev.set_profile("DSTR")
+                result["enc"] = dev.encode(np.zeros(160))
+                result["dec"] = dev.decode(bytes(9))
+                result["where"] = str(dev.t)
+                dev.close()
+        await loop.run_in_executor(None, client)
+        ws._srv.close()
+    asyncio.run(go())
+    assert result["product"] == "AMBE3000R"
+    assert result["enc"] == bytes(range(9)) and len(result["dec"]) == 160
+    assert "relay" in result["where"]
+    assert app.ctx.ambe.relayed >= 5 and any("tunnel" in c for c in app.ctx.ambe.clients)
+
+
+def test_ambe_relay_udp_ambeserver_protocol(cfg):
+    stick = FakeAmbeServer()
+    stick.start()
+    app = _relay_app(cfg, stick.port)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    app.ctx.ambe.start_udp_relay(port)
+    import time as _t
+    _t.sleep(0.2)
+    dev = dv3000.connect_network("127.0.0.1", port, transport="udp")
+    assert dev and dev.product == "AMBE3000R"
+    assert dev.encode(np.zeros(160)) == bytes(range(9))
+
+
+def test_relay_refuses_when_not_a_relay(cfg):
+    from flexdv.web.server import WebServer
+    from flexdv.main import App
+    app = App(cfg)                         # role "waveform", share_usb off
+    out = {}
+
+    async def go():
+        ws = WebServer(app, host="127.0.0.1", port=0)
+        await ws.start()
+        port = ws._srv.sockets[0].getsockname()[1]
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, lambda: dv3000.TunnelTransport("127.0.0.1", port))
+        except OSError as e:
+            out["err"] = str(e)
+        ws._srv.close()
+    asyncio.run(go())
+    assert "403" in out["err"]
+
+
+def test_role_auto_is_relay_inside_radio(cfg, monkeypatch):
+    from flexdv.main import App
+    app = App(cfg)
+    monkeypatch.setenv("FLEXDV_IN_RADIO", "1")
+    assert asyncio.run(app._decide_role()) == "ambe_relay"
+    monkeypatch.setenv("FLEXDV_IN_RADIO", "0")
+    cfg.update({"radio": {"address": "192.168.3.82"}})
+    assert asyncio.run(app._decide_role()) == "waveform"
+    cfg.update({"radio": {"role": "waveform"}})
+    monkeypatch.setenv("FLEXDV_IN_RADIO", "1")
+    assert asyncio.run(app._decide_role()) == "waveform"
