@@ -59,7 +59,7 @@ class ModeEngine:
         self.sps = 24000 // self.symbol_rate
         self.speaker = SampleFifo()       # 24 kHz audio to the Flex speaker
         self.modulator = SampleFifo()     # 24 kHz baseband to the Flex DFM modulator
-        self._rxq: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=400)
+        self._rxq: "queue.Queue" = queue.Queue(maxsize=2000)
         self._txq: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=400)
         self._decim = Decim3()
         self._interp = Interp3()
@@ -133,16 +133,21 @@ class ModeEngine:
                 pass
         return self.speaker.read(len(samples))
 
-    def feed_disc(self, disc: np.ndarray) -> None:
-        """Discriminator samples at 24 kSPS from DAX IQ (asyncio thread)."""
-        if self.capture is not None:
-            self.capture.append(disc.copy())
+    @property
+    def iq_demod(self):
+        if getattr(self, "_iq_demod", None) is None:
+            from ..flex.daxiq import IqChannelDemod
+            self._iq_demod = IqChannelDemod()
+        return self._iq_demod
+
+    def feed_iq(self, payload: bytes, rate: int) -> None:
+        """A raw DAX IQ payload (asyncio thread): queue it, the worker demodulates."""
         if self.network_mode or self.transmitting:
             return
         try:
-            self._rxq.put_nowait(("disc", disc))
+            self._rxq.put_nowait(("iq", payload, rate))
         except queue.Full:
-            pass
+            self.diag["iq_dropped"] = self.diag.get("iq_dropped", 0) + 1
 
     def wants_daxiq(self) -> bool:
         return False
@@ -201,8 +206,13 @@ class ModeEngine:
                 rx = self._rxq.get_nowait()
                 did = True
                 if not self.transmitting:
-                    if isinstance(rx, tuple):          # already FM-demodulated (DAX IQ)
-                        self.demodulate(rx[1])
+                    if isinstance(rx, tuple):          # raw DAX IQ payload
+                        disc = self.iq_demod(rx[1], rx[2])
+                        d = self.diag
+                        d["rx_rms"] = 0.98 * d["rx_rms"] + 0.02 * float(np.sqrt(np.mean(disc ** 2))) if len(disc) else d["rx_rms"]
+                        if self.capture is not None:
+                            self.capture.append(disc.copy())
+                        self.demodulate(disc)
                     else:
                         self.demodulate(self.shape_rx(rx))
             except queue.Empty:

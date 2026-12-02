@@ -55,13 +55,19 @@ selected, the transmit filter opens to 100-10000 Hz, then goes back to your sett
 **Tune the slice 5 kHz below the digital channel.** The Status tab shows the
 channel frequency.
 
-**Receive uses DAX IQ (v0.3.0).** Raw packet captures showed the waveform *receive*
+**Receive uses DAX IQ (v0.3.2).** Raw packet captures showed the waveform *receive*
 stream delivers only 16 usable I/Q samples per 128-sample packet. That's enough for
-narrow voice modes like RADE (750-2250 Hz) but not for 9 kHz FM data modes. While M17
-is selected, FlexDV opens its own panadapter centred on the channel (hidden from your
-SmartSDR window), streams it over **DAX IQ channel 4** at 48 kSPS (both configurable),
-and demodulates FM in software. Transmit still goes through the waveform. Keep that
-DAX IQ channel free for FlexDV.
+narrow voice modes, not for 9 kHz FM data modes. So FlexDV receives through DAX IQ,
+the way FlexRadio's own DAX program does:
+- **In SmartSDR, set DAX IQ channel 4** (configurable) on the panadapter that shows
+  your digital slice.
+- FlexDV opens the stream for that channel, shifts the channel offset from the
+  panadapter centre, and demodulates FM in software. It never creates panadapters,
+  slices or GUI clients.
+- Keep the slice near the panadapter centre: within ±20 kHz at 48 kS/s, ±80 kHz at
+  192 kS/s.
+- DAX IQ can't reach a waveform running *inside* the radio. Use the Raspberry Pi
+  install for receive.
 
 ## Install on a FLEX-8000 / Aurora
 

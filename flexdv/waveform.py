@@ -97,6 +97,9 @@ class Waveform:
         self._saved_txfilter: tuple | None = None
         self.raw_capture: list | None = None     # lab: raw datagrams, both directions
         self.daxiq = None                        # DaxIqReceiver while a mode receives via DAX IQ
+        self._daxiq_starting = False
+        self.daxiq_note = ""
+        self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
         self._tx_sent = 0
         self._tx_done_logged = False
@@ -122,6 +125,7 @@ class Waveform:
         await self.api.command("sub slice all")
         await self.api.command("sub radio all")
         await self.api.command("sub gps all")
+        await self.api.command("sub pan all")
         await self.api.command("sub tx all")
         await self.api.command(f'message severity=info "FlexDV {__version__} connected: {" ".join(self.regs)}"')
 
@@ -220,6 +224,17 @@ class Waveform:
                 self._radio_txfilter = (kv.get("lo", self._radio_txfilter[0]), kv.get("hi", self._radio_txfilter[1]))
         elif name == "gps" and "grid" in kv:
             self.ctx.radio_grid = kv["grid"]
+        elif name == "pan" and obj:
+            p = self.pans.setdefault(obj.lower(), {})
+            if "center" in kv:
+                p["center"] = float(kv["center"])
+            if "daxiq_channel" in kv:
+                p["daxiq"] = int(kv["daxiq_channel"] or 0)
+            if "removed" in kv:
+                self.pans.pop(obj.lower(), None)
+            self._daxiq_check()
+        elif name == "stream" and obj and self.daxiq is not None:
+            self.daxiq.stream_status(obj, kv)
 
     def _on_slice(self, sid: int, kv: dict) -> None:
         s = self.slices.setdefault(sid, SliceState())
@@ -229,10 +244,10 @@ class Waveform:
             s.tx = kv["tx"] == "1"
         if "RF_frequency" in kv:
             s.rf_mhz = float(kv["RF_frequency"])
-            if sid == self.active_slice and self.daxiq is not None:
-                asyncio.ensure_future(self.daxiq.retune(self._channel_mhz(sid)))
         if "pan" in kv:
-            s.pan = kv["pan"]
+            s.pan = kv["pan"].lower()
+        if sid == self.active_slice and ("RF_frequency" in kv or "pan" in kv):
+            self._daxiq_check()
         if "rxant" in kv:
             s.rxant = kv["rxant"]
         if "filter_lo" in kv or "filter_hi" in kv:
@@ -248,12 +263,14 @@ class Waveform:
             return
         s.mode = kv["mode"]
         if s.mode in self.regs:
+            if sid == self.active_slice and s.mode == self.active_mode:
+                return                              # repeated status, nothing changed
             if self.active_slice is not None and self.active_slice != sid:
-                # One digital slice at a time: move the older one back to FM.
-                old = self.active_slice
-                self.api.send_nowait(f"slice set {old} mode=FM")
-                self.api.send_nowait('message severity=warning "FlexDV: only one digital-voice slice at a time; '
-                                     f'slice {old} returned to FM."')
+                # One digital slice at a time.  Never change the operator's other
+                # slice (v0.3.1 did, and fought SmartSDR); just stay on the first.
+                log.warning("slice %d also selected %s; FlexDV stays on slice %d (one digital slice at a time)",
+                            sid, s.mode, self.active_slice)
+                return
             self._set_active(sid, s.mode)
         elif sid == self.active_slice:
             self._set_active(None, None)
@@ -271,8 +288,7 @@ class Waveform:
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
             asyncio.ensure_future(self._set_slice_filter(sid, eng))
             asyncio.ensure_future(self._open_txfilter(eng))
-            if eng.wants_daxiq() and self.daxiq is None:
-                asyncio.ensure_future(self._start_daxiq(sid, eng))
+            self._daxiq_check()
             if eng.network_mode:
                 asyncio.ensure_future(self._hold_rfpower())
             if self.ctx.net:
@@ -284,22 +300,52 @@ class Waveform:
         off = eng.channel_offset_hz() if eng is not None and hasattr(eng, "channel_offset_hz") else 0.0
         return (s.rf_mhz if s else 0.0) + off / 1e6
 
-    async def _start_daxiq(self, sid: int, eng) -> None:
+    # ---- DAX IQ receive --------------------------------------------------
+    def _daxiq_check(self) -> None:
+        """Open/close/retune DAX IQ to follow the active slice and its panadapter."""
+        eng = self.engines.get(self.active_mode) if self.active_mode else None
+        want = eng is not None and eng.wants_daxiq()
+        ch = int(self.ctx.config.get("radio", "daxiq_channel", default=4))
+        s = self.slices.get(self.active_slice) if self.active_slice is not None else None
+        pan = self.pans.get(s.pan) if s and s.pan else None
+        assigned = bool(pan and pan.get("daxiq") == ch)
+        if want and assigned and self.daxiq is None and not self._daxiq_starting:
+            self._daxiq_starting = True
+            asyncio.ensure_future(self._start_daxiq(eng))
+        elif self.daxiq is not None and (not want or not assigned):
+            asyncio.ensure_future(self._stop_daxiq())
+        if want:
+            if not assigned:
+                self.daxiq_note = (f"In SmartSDR, set DAX IQ channel {ch} on the panadapter that shows "
+                                   f"slice {self.active_slice}.")
+            elif pan and "center" in pan and s:
+                off = (self._channel_mhz(self.active_slice) - pan["center"]) * 1e6
+                eng.iq_demod.offset_hz = off
+                rate = self.daxiq.rate if self.daxiq else 48000
+                self.daxiq_note = ("" if abs(off) < 0.42 * rate else
+                                   f"The digital channel is {off / 1000:+.1f} kHz from the panadapter centre, "
+                                   f"outside the {rate // 1000} kS/s DAX IQ window. Centre the panadapter "
+                                   f"on the slice, or raise the DAX IQ rate.")
+        else:
+            self.daxiq_note = ""
+
+    async def _start_daxiq(self, eng) -> None:
         from .flex.daxiq import DaxIqReceiver
         cfg = self.ctx.config
-        rx = DaxIqReceiver(self.api, channel=int(cfg.get("radio", "daxiq_channel", default=4)),
-                           rate_ksps=int(cfg.get("radio", "daxiq_rate", default=48)),
-                           on_samples=eng.feed_disc)
-        self.daxiq = rx
-        s = self.slices.get(sid)
-        ok = await rx.start(self._channel_mhz(sid), s.rxant if s else "", self.udp_port)
-        if ok and self.active_mode == eng.short:
-            eng.external_rx = True
-        else:
-            log.warning("DAX IQ receive not available (%s); using the waveform receive stream", rx.state)
-            await rx.stop()
-            self.daxiq = None
-            eng.external_rx = False
+        try:
+            rx = DaxIqReceiver(self.api, channel=int(cfg.get("radio", "daxiq_channel", default=4)),
+                               on_payload=eng.feed_iq)
+            ok = await rx.start(self.udp_port, int(cfg.get("radio", "daxiq_rate", default=48)) * 1000)
+            if ok and self.active_mode == eng.short:
+                self.daxiq = rx
+                eng.external_rx = True
+                self._daxiq_check()            # set the channel offset
+            else:
+                log.warning("DAX IQ receive not available (%s); using the waveform receive stream", rx.state)
+                self.daxiq_note = f"DAX IQ: {rx.state}"
+                await rx.stop()
+        finally:
+            self._daxiq_starting = False
 
     async def _stop_daxiq(self) -> None:
         rx, self.daxiq = self.daxiq, None
@@ -362,6 +408,12 @@ class Waveform:
             return
         handle = kv.get("tx_client_handle")
         slice_ = self.slices.get(self.active_slice)
+        if state == "PTT_REQUESTED" and (handle is None or slice_ is None or not slice_.tx
+                                         or int(handle, 16) != slice_.client_handle):
+            log.warning("PTT ignored: transmit slice is not FlexDV's slice %s (tx=%s, keyed by client %s, "
+                        "slice owned by %08x)", self.active_slice, slice_.tx if slice_ else "?", handle,
+                        slice_.client_handle if slice_ else 0)
+            return
         if handle is None or slice_ is None or int(handle, 16) != slice_.client_handle or not slice_.tx:
             return
         if state == "PTT_REQUESTED" and kv.get("source") != "TUNE":
@@ -416,6 +468,7 @@ class Waveform:
                 "frequency_mhz": s.rf_mhz if s else None,
                 "slice_filter": f"{s.filter_lo} .. {s.filter_hi} Hz" if s and s.filter_lo else "",
                 "daxiq": self.daxiq.describe() if self.daxiq else None,
+                "daxiq_note": self.daxiq_note,
                 "channel_mhz": (s.rf_mhz + self.engines[self.active_mode].channel_offset_hz() / 1e6)
                 if s and self.active_mode and hasattr(self.engines[self.active_mode], "channel_offset_hz") else None,
                 "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}

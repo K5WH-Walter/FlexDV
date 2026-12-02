@@ -278,7 +278,7 @@
   </div>
   <div class="card">
     <h2>Radio audio</h2>
-    <p class="hint">Receive comes in through a DAX IQ channel, because the waveform receive stream on the FLEX-8000 is too narrow for 9 kHz digital modes. While M17 is selected, FlexDV opens its own panadapter, hidden from your SmartSDR window, and uses the channel set below. Don't assign that DAX IQ channel to anything else. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
+    <p class="hint"><b>Receive uses DAX IQ.</b> In SmartSDR, set the DAX IQ channel below (default 4) on the panadapter that shows your digital slice, the same way you'd set it for an SDR program. FlexDV only opens the stream for that channel. It never creates panadapters or slices. Keep the slice near the centre of the panadapter. TX level trims deviation. Compare your transmitted signal's width on the panadapter with a received M17 signal (about 9 kHz wide), and adjust until they match. M17 detects receive polarity by itself. Use Invert TX if other M17 stations can't decode you.</p>
     <div class="grid">
       <label>Radio IP (blank = discover)<input data-k="radio.address"></label>
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
@@ -465,7 +465,8 @@ async function poll() {
     const pt = $("#p-tx"); pt.textContent = w.transmitting ? "TX" : "RX"; pt.className = "pill" + (w.transmitting ? " tx" : "");
     const act = (s.modes || []).find(m => m.mode === w.active_mode) || {};
     const kv = [["Callsign", w.callsign], ["Grid", w.grid || "-"], ["Frequency", w.frequency_mhz ? w.frequency_mhz.toFixed(5) + " MHz" : "-"], ["Slice filter", w.slice_filter || "-"], ["Digital channel", w.channel_mhz ? w.channel_mhz.toFixed(5) + " MHz (slice + offset)" : "-"],
-                ["Receive via", w.daxiq ? `DAX IQ ch ${w.daxiq.channel}, ${w.daxiq.rate_ksps} kSPS: ${w.daxiq.state}` : (w.active_mode ? "waveform stream" : "-")],
+                ["Receive via", w.daxiq ? `DAX IQ ch ${w.daxiq.channel}, ${w.daxiq.rate / 1000} kS/s: ${w.daxiq.state}` : (w.active_mode ? "waveform stream" : "-")],
+                ["Action needed", w.daxiq_note || "none"],
                 ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
@@ -476,12 +477,12 @@ async function poll() {
       box.append(el("div", {class: "mode" + (m.mode === w.active_mode ? " active" : "")}, el("b", {text: m.mode}),
         el("div", {class: "s", text: `${m.operation} · ${m.state}${m.last_heard ? " · " + m.last_heard : ""}`}), c)); });
     const dg = act.diag || {}; $("#dg-kv").innerHTML = "";
-    const order = [["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
+    const order = [["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
       ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
       ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
-    if (w.daxiq) [["DAX IQ state", w.daxiq.state], ["DAX IQ packets", w.daxiq.packets], ["DAX IQ gaps", w.daxiq.seq_gaps],
-      ["DAX IQ level", w.daxiq.iq_level], ["DAX IQ byte order", w.daxiq.endian], ["DAX IQ pan / stream", `${w.daxiq.pan} / ${w.daxiq.stream}`],
-      ["DAX IQ centre", w.daxiq.center_mhz + " MHz"]].forEach(([k, v]) => $("#dg-kv").append(el("div", {text: k}), el("div", {class: "mono", text: String(v)})));
+    if (w.daxiq_note) $("#dg-kv").append(el("div", {text: "Action needed"}), el("div", {class: "mono", text: w.daxiq_note}));
+    if (w.daxiq) [["DAX IQ state", w.daxiq.state], ["DAX IQ stream", w.daxiq.stream], ["DAX IQ packets", w.daxiq.packets],
+      ["DAX IQ gaps", w.daxiq.seq_gaps], ["DAX IQ rate (used / measured)", `${w.daxiq.rate} / ${w.daxiq.measured_rate} S/s`]].forEach(([k, v]) => $("#dg-kv").append(el("div", {text: k}), el("div", {class: "mono", text: String(v)})));
     if (!w.active_mode) $("#dg-kv").append(el("div", {text: "Mode"}), el("div", {class: "mono", text: "no slice in a FlexDV mode"}));
     else order.filter(([k]) => k in dg).forEach(([k, t]) => $("#dg-kv").append(el("div", {text: t}), el("div", {class: "mono", text: String(dg[k])})));
   } catch (e) { $("#p-radio").textContent = "page offline"; }

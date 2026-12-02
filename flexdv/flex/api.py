@@ -116,8 +116,12 @@ class FlexApi:
             name, _, rest = status.partition(" ")
             sep = "#" if name == "gps" else " "
             obj = ""
-            if name == "slice":
+            if name in ("slice", "stream"):
                 obj, _, rest = rest.partition(" ")
+            elif name == "display":                 # "display pan 0x40000000 center=..."
+                sub, _, rest = rest.partition(" ")
+                obj, _, rest = rest.partition(" ")
+                name = sub                          # -> name "pan" / "waterfall", obj = id
             kv = parse_kv(rest, sep)
             for fn in self._status_handlers:
                 try:
