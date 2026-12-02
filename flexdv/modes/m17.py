@@ -19,10 +19,13 @@ from .fsk4 import FskDemodulator, FskModulator
 
 log = logging.getLogger("flexdv.m17")
 
-# Viterbi path metric above which a stream frame's voice is muted rather than played.
-# Clean frames measure well under 0.5 M in the tests; garbage starts around 2 M.
-# 0.9 M (v0.3.5) muted too many usable frames off the air ("broken up").
-MUTE_METRIC = 1_250_000
+# Stream frames are accepted up to this Viterbi path metric (garbage is ~2 M+).
+# v0.3.5/0.3.6 muted frames above 0.9/1.25 M: off the air that silenced ~14% of
+# usable frames ("broken up"), so borderline frames are played again (as v0.3.4).
+ACCEPT_METRIC = 1_400_000
+# A frame lost in the middle of a transmission is concealed by replaying the
+# previous 40 ms at half level, if the last good frame was this recent (s).
+CONCEAL_WINDOW = 0.25
 
 
 class M17Engine(ModeEngine):
@@ -60,6 +63,8 @@ class M17Engine(ModeEngine):
         self.fm = FmSubcarrier(fc=float(ctx.config.get("m17", "rf", "offset_hz", default=5000)),
                                hz_per_unit=1600.0, amp=0.7)
         self._pol_time = 0.0
+        self._last_pcm: np.ndarray | None = None
+        self._last_good = 0.0
         self._half: bytes | None = None
         self._fn = 0
         self._lsf = None
@@ -145,8 +150,9 @@ class M17Engine(ModeEngine):
                     data, lich, fn, cnt, err = m17lib.decode_stream(fr.payload)
                     # a valid LICH counter (0-5) happens by chance 3 times in 4 on noise,
                     # so the Viterbi path metric is the real test
-                    if cnt > 5 or err > 1_400_000:
+                    if cnt > 5 or err > ACCEPT_METRIC:
                         d["frames_bad"] += 1
+                        self._conceal()
                         continue
                     d["frames_ok"] += 1
                     d["rx_polarity"] = "inverted" if inverted else "normal"
@@ -155,17 +161,21 @@ class M17Engine(ModeEngine):
                     self.status.signal_quality = fr.score
                     self._late_entry(cnt, lich)
                     d["last_metric"] = int(err)
-                    if err > MUTE_METRIC:
-                        # Borderline frame: Codec2 turns damaged bits into a squeak, so play
-                        # 40 ms of silence instead (keeps the audio timing).
-                        d["frames_muted"] = d.get("frames_muted", 0) + 1
-                        self.play_voice(np.zeros(320, dtype=np.float32))
-                    else:
-                        self.play_voice(np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])]))
+                    pcm = np.concatenate([self.c2rx.decode(data[:8]), self.c2rx.decode(data[8:])])
+                    self._last_pcm, self._last_good = pcm, time.monotonic()
+                    self.play_voice(pcm)
                     if fn & 0x8000:
                         self.status.state = "idle"
                         self._rx_lsf_ok = False
                         demod.locked_phase = None
+
+    def _conceal(self) -> None:
+        """Lost frame inside a transmission: repeat the last 40 ms at half level
+        rather than leave a gap (simple packet-loss concealment)."""
+        if self._last_pcm is not None and time.monotonic() - self._last_good < CONCEAL_WINDOW:
+            self.diag["frames_concealed"] = self.diag.get("frames_concealed", 0) + 1
+            self.play_voice(self._last_pcm * 0.5)
+            self._last_pcm = self._last_pcm * 0.5        # fade further if several are lost
 
     def _late_entry(self, cnt: int, lich: bytes) -> None:
         """Rebuild the LSF from LICH chunks if we missed the header."""

@@ -459,10 +459,9 @@ def test_udpport_first_and_silent_daxiq_is_dropped(cfg):
     assert sum(c.startswith("stream create") for c in cmds) == 1
 
 
-def test_damaged_frames_are_muted_not_played(cfg):
-    """A frame that passes the gate but with a poor metric becomes silence (the 'squeak')."""
+def test_borderline_frames_play_and_lost_frames_are_concealed(cfg):
+    """Frames are played (no muting); a frame lost mid-transmission repeats the last 40 ms."""
     from flexdv.modes import m17 as m17mod
-    e = M17Engine(WaveformContext(cfg))
     src = M17Engine(WaveformContext(cfg))
     src.start_tx()
     t = np.arange(160) / 8000
@@ -470,14 +469,28 @@ def test_damaged_frames_are_muted_not_played(cfg):
         src.encode_voice(0.3 * np.sin(2 * np.pi * 400 * (t + k * 0.02)))
     src.end_tx()
     bb = src.modulator.read(len(src.modulator), pad=False)
-    old = m17mod.MUTE_METRIC
-    m17mod.MUTE_METRIC = -1                       # treat every frame as damaged
+    e = M17Engine(WaveformContext(cfg))
+    e.demodulate(bb)
+    assert e.diag["frames_ok"] >= 5 and "frames_muted" not in e.diag
+    assert float(np.max(np.abs(e.speaker.read(len(e.speaker), pad=False)))) > 0.01
+    # now pretend frames after the first one fail the metric test
+    e2 = M17Engine(WaveformContext(cfg))
+    old = m17mod.ACCEPT_METRIC
+    state = {"good": 0}
+    real = m17mod.m17lib.decode_stream
+    def flaky(p):
+        r = real(p)
+        if r[3] <= 5 and r[4] <= m17mod.ACCEPT_METRIC and state["good"] == 0:
+            state["good"] = 1                      # let the first real frame through
+            return r
+        return (r[0], r[1], r[2], r[3], 10**9)     # every later frame is "lost"
+    m17mod.m17lib.decode_stream = flaky
     try:
-        e.demodulate(bb)
+        e2.demodulate(bb)
     finally:
-        m17mod.MUTE_METRIC = old
-    assert e.diag["frames_ok"] >= 4 and e.diag["frames_muted"] == e.diag["frames_ok"]
-    assert float(np.max(np.abs(e.speaker.read(len(e.speaker), pad=False)))) < 1e-6
+        m17mod.m17lib.decode_stream = real
+        m17mod.ACCEPT_METRIC = old
+    assert e2.diag["frames_ok"] == 1 and e2.diag.get("frames_concealed", 0) >= 1
 
 
 def test_old_saved_daxiq_choice_is_migrated(tmp_path):

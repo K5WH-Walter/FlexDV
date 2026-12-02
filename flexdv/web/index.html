@@ -86,7 +86,7 @@
   <span class="spacer"></span>
   <span class="pill" id="p-tx">RX</span>
   <a class="contact" href="http://www.k5wh.net/zoom" target="_blank" rel="noopener"
-     title="Questions about FlexDV? Ask K5WH on the 24/7 ham radio Zoom help channel">FlexDV by <b>K5WH</b><br><span>questions: k5wh.net/zoom</span></a>
+     title="Questions about FlexDV? Ask K5WH on the 24/7 ham radio Zoom help channel">FlexDV by <b>K5WH</b><br><span>questions: www.k5wh.net/zoom</span></a>
 </header>
 <nav id="tabs"></nav>
 <main>
@@ -484,7 +484,7 @@ async function poll() {
       box.append(el("div", {class: "mode" + (m.mode === w.active_mode ? " active" : "")}, el("b", {text: m.mode}),
         el("div", {class: "s", text: `${m.operation} · ${m.state}${m.last_heard ? " · " + m.last_heard : ""}`}), c)); });
     const dg = act.diag || {}; $("#dg-kv").innerHTML = "";
-    const order = [["frames_muted","Frames muted (damaged)"],["last_metric","Last frame error metric"],["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
+    const order = [["frames_concealed","Frames concealed (lost)"],["last_metric","Last frame error metric"],["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
       ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
       ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
     if (w.daxiq_note) $("#dg-kv").append(el("div", {text: "Action needed"}), el("div", {class: "mono", text: w.daxiq_note}));
