@@ -17,6 +17,7 @@ class MockRadio:
         self.udp_port = None
         self.received: dict[int, list[np.ndarray]] = {}
         self.vita_transport = None
+        self.stream_create_delay = 0.0
 
     async def start(self):
         self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
@@ -50,6 +51,8 @@ class MockRadio:
             elif cmd.startswith("display pan c "):
                 reply = "0x40000001"
             elif cmd.startswith("stream create type=dax_iq"):
+                if self.stream_create_delay:
+                    await asyncio.sleep(self.stream_create_delay)   # the FLEX-8000 has been this slow
                 reply = "0x20000004"
                 self.dax_stream = 0x20000004
             writer.write(f"R{seq}|0|{reply}\n".encode())

@@ -206,8 +206,25 @@ class ModeEngine:
                 rx = self._rxq.get_nowait()
                 did = True
                 if not self.transmitting:
-                    if isinstance(rx, tuple):          # raw DAX IQ payload
-                        disc = self.iq_demod(rx[1], rx[2])
+                    if isinstance(rx, tuple):          # raw DAX IQ payload(s)
+                        # Batch ~40 ms: one DSP pass per batch instead of per tiny packet
+                        # (packet-at-a-time cost half a Pi 4 core at 192 kS/s).
+                        rate, parts, nbytes = rx[2], [rx[1]], len(rx[1])
+                        target = int(rate * 0.04) * 8
+                        while nbytes < target:
+                            try:
+                                nxt = self._rxq.get_nowait()
+                            except queue.Empty:
+                                time.sleep(0.005)
+                                try:
+                                    nxt = self._rxq.get_nowait()
+                                except queue.Empty:
+                                    break
+                            if not isinstance(nxt, tuple) or nxt[2] != rate:
+                                break                  # (rare) rate change: drop the odd one out
+                            parts.append(nxt[1])
+                            nbytes += len(nxt[1])
+                        disc = self.iq_demod(b"".join(parts), rate)
                         d = self.diag
                         d["rx_rms"] = 0.98 * d["rx_rms"] + 0.02 * float(np.sqrt(np.mean(disc ** 2))) if len(disc) else d["rx_rms"]
                         if self.capture is not None:

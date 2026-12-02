@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 
 import numpy as np
 
@@ -53,6 +54,7 @@ class M17Engine(ModeEngine):
         from ..dsp import FmSubcarrier
         self.fm = FmSubcarrier(fc=float(ctx.config.get("m17", "rf", "offset_hz", default=5000)),
                                hz_per_unit=1600.0, amp=0.7)
+        self._pol_time = 0.0
         self._half: bytes | None = None
         self._fn = 0
         self._lsf = None
@@ -113,7 +115,12 @@ class M17Engine(ModeEngine):
     # ---- receive (RF) ---------------------------------------------------
     def demodulate(self, disc: np.ndarray) -> None:
         d = self.diag
+        # Once a valid frame has shown the polarity, run only that demodulator
+        # (halves the CPU); go back to trying both after 10 s without frames.
+        locked = d["rx_polarity"] if time.monotonic() - self._pol_time < 10 else "?"
         for inverted, demod in self.demods.items():
+            if locked != "?" and inverted != (locked == "inverted"):
+                continue
             for fr in demod.process(disc):
                 d["sync_hits"] += 1
                 d["best_sync"] = max(0.99 * d["best_sync"], fr.score)
@@ -124,6 +131,7 @@ class M17Engine(ModeEngine):
                         continue
                     d["lsf_ok"] += 1
                     d["rx_polarity"] = "inverted" if inverted else "normal"
+                    self._pol_time = time.monotonic()
                     self._rx_lsf_ok = True
                     self._rx_lich.clear()
                     self.status.state = "rx"
@@ -137,6 +145,7 @@ class M17Engine(ModeEngine):
                         continue
                     d["frames_ok"] += 1
                     d["rx_polarity"] = "inverted" if inverted else "normal"
+                    self._pol_time = time.monotonic()
                     self.status.state = "rx"
                     self.status.signal_quality = fr.score
                     self._late_entry(cnt, lich)

@@ -408,3 +408,24 @@ def test_second_digital_slice_is_left_alone(cfg):
     cmds, active = asyncio.run(go())
     assert active == 0
     assert not any(c.startswith("slice set") for c in cmds)    # neither slice's mode is touched
+
+
+def test_slow_stream_create_opens_exactly_one_stream(cfg):
+    async def go():
+        radio = MockRadio()
+        radio.stream_create_delay = 7.0
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = M17Engine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=441.350000 pan=0x40000000 in_use=1")
+        radio.status("display pan 0x40000000 center=441.355000 daxiq_channel=4")
+        await asyncio.sleep(1.0)
+        radio.status("display pan 0x40000000 center=441.355000 daxiq_channel=4")   # more status while pending
+        await asyncio.sleep(7.0)
+        running = eng.external_rx
+        await wf.stop()
+        return radio.commands, running
+    cmds, running = asyncio.run(go())
+    assert sum(c.startswith("stream create") for c in cmds) == 1 and running

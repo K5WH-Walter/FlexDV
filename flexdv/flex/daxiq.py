@@ -118,8 +118,8 @@ class DaxIqReceiver:
         self.measured_rate = 0
         self.level = 0.0
 
-    async def _cmd(self, cmd: str) -> tuple[int, str]:
-        code, msg = await self.api.command(cmd)
+    async def _cmd(self, cmd: str, timeout: float = 5.0) -> tuple[int, str]:
+        code, msg = await self.api.command(cmd, timeout=timeout)
         if code:
             log.warning("DAX IQ: '%s' failed: %08x %s", cmd, code, msg)
         return code, msg
@@ -127,7 +127,9 @@ class DaxIqReceiver:
     async def start(self, udp_port: int, want_rate_hz: int) -> bool:
         self.state = "starting"
         await self._cmd(f"client udpport {udp_port}")
-        code, msg = await self._cmd(f"stream create type=dax_iq daxiq_channel={self.channel}")
+        # The FLEX-8000 has taken >5 s to answer this; v0.3.2 gave up, retried and
+        # ended up with two streams.  Wait long enough, and never retry while pending.
+        code, msg = await self._cmd(f"stream create type=dax_iq daxiq_channel={self.channel}", timeout=20.0)
         sid = _parse_hex(msg) if not code else None
         if sid is None:
             self.state = f"stream refused ({code:08x} {msg})".strip()
@@ -148,6 +150,16 @@ class DaxIqReceiver:
         self.state = "off"
 
     def stream_status(self, sid: str, kv: dict) -> None:
+        """Also closes any other DAX IQ stream on our channel left from an earlier attempt."""
+        try:
+            other = int(sid, 16)
+        except ValueError:
+            return
+        if (kv.get("type") == "dax_iq" and kv.get("daxiq_channel") == str(self.channel)
+                and self.stream_id is not None and other != self.stream_id and "removed" not in kv):
+            log.info("closing a leftover DAX IQ stream 0x%08X on channel %d", other, self.channel)
+            import asyncio
+            asyncio.ensure_future(self._cmd(f"stream remove 0x{other:08X}"))
         try:
             if self.stream_id is not None and int(sid, 16) == self.stream_id and "daxiq_rate" in kv:
                 r = int(float(kv["daxiq_rate"]))
