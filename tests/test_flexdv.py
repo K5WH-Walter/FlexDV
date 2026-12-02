@@ -816,9 +816,26 @@ def test_role_auto_is_relay_inside_radio(cfg, monkeypatch):
     app = App(cfg)
     monkeypatch.setenv("FLEXDV_IN_RADIO", "1")
     assert asyncio.run(app._decide_role()) == "ambe_relay"
-    monkeypatch.setenv("FLEXDV_IN_RADIO", "0")
-    cfg.update({"radio": {"address": "192.168.3.82"}})
+    monkeypatch.delenv("FLEXDV_IN_RADIO")
+    monkeypatch.setenv("SSDR_RADIO_ADDRESS", "172.30.2.1")          # what the radio gives its containers
+    assert asyncio.run(app._decide_role()) == "ambe_relay"
+    monkeypatch.delenv("SSDR_RADIO_ADDRESS")
+    cfg.update({"radio": {"address": "192.168.3.82"}})              # the Pi
     assert asyncio.run(app._decide_role()) == "waveform"
     cfg.update({"radio": {"role": "waveform"}})
     monkeypatch.setenv("FLEXDV_IN_RADIO", "1")
     assert asyncio.run(app._decide_role()) == "waveform"
+
+
+def test_web_page_javascript_parses():
+    """v0.4.0 shipped a duplicate 'const' that blanked the whole page."""
+    import re
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    js = "\n".join(re.findall(r"<script>(.*?)</script>", page, re.S))
+    r = subprocess.run([node, "--check", "-"], input=js, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

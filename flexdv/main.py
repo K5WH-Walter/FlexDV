@@ -56,6 +56,26 @@ async def radio_on_localhost() -> bool:
         return False
 
 
+def _internal(ip: str) -> bool:
+    """The radio's container network (the radio is 172.30.x.x seen from inside)."""
+    return ip.startswith("127.") or ip.startswith("172.30.")
+
+
+async def running_in_radio(config) -> bool:
+    if os.environ.get("FLEXDV_IN_RADIO") in ("0", "1"):
+        return os.environ["FLEXDV_IN_RADIO"] == "1"
+    addr = os.environ.get("SSDR_RADIO_ADDRESS") or config.get("radio", "address") or ""
+    if addr:
+        return _internal(addr)
+    try:
+        import socket
+        if _internal(socket.gethostbyname(socket.gethostname())):
+            return True
+    except OSError:
+        pass
+    return await radio_on_localhost()
+
+
 async def discover(timeout: float = 30) -> tuple[str, dict]:
     loop = asyncio.get_running_loop()
     fut = loop.create_future()
@@ -209,10 +229,7 @@ class App:
             return role
         # auto: inside the radio, receive through the waveform stream doesn't work
         # (FLEX-8000), so the in-radio copy only shares the AMBE stick with the Pi
-        in_radio = os.environ.get("FLEXDV_IN_RADIO") == "1" or (
-            not (os.environ.get("SSDR_RADIO_ADDRESS") or self.config.get("radio", "address"))
-            and await radio_on_localhost())
-        return "ambe_relay" if in_radio else "waveform"
+        return "ambe_relay" if await running_in_radio(self.config) else "waveform"
 
     async def run(self, web_port: int) -> None:
         self.role = await self._decide_role()
@@ -250,8 +267,7 @@ class App:
                     continue
             # Inside the radio (Docker waveform) the radio is reached on its internal
             # network; DAX IQ can't be delivered there (radio needs a LAN MAC address).
-            self.ctx.extra["in_radio"] = ip.startswith("127.") or ip.startswith("172.30.") or \
-                os.environ.get("FLEXDV_IN_RADIO") == "1"
+            self.ctx.extra["in_radio"] = _internal(ip) or os.environ.get("FLEXDV_IN_RADIO") == "1"
             if self.ctx.extra["in_radio"]:
                 log.info("running inside the radio: DAX IQ receive is not available here")
             self.waveform = Waveform(self.ctx, self.engines, ip)

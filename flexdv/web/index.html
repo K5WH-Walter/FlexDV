@@ -474,8 +474,8 @@ async function poll() {
     const s = await (await fetch("/api/status")).json();
     const w = s.waveform || {};
     $("#p-ver").textContent = "v" + s.version;
-    const pr = $("#p-role"); pr.style.display = s.role === "ambe_relay" ? "" : "none";
-    if (s.role === "ambe_relay") pr.textContent = "AMBE relay" + (s.ambe.relay_clients && s.ambe.relay_clients.length ? ": " + s.ambe.relay_clients.join(", ") : " (no clients yet)");
+    const prole = $("#p-role"); prole.style.display = s.role === "ambe_relay" ? "" : "none";
+    if (s.role === "ambe_relay") prole.textContent = "AMBE relay" + (s.ambe.relay_clients && s.ambe.relay_clients.length ? ": " + s.ambe.relay_clients.join(", ") : " (no clients yet)");
     const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
     $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` : "none");
     $("#p-mode").className = "pill" + (w.active_mode ? " on" : "");
