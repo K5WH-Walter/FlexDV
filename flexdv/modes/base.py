@@ -74,6 +74,7 @@ class ModeEngine:
         self._gate = None              # VoiceGate, quiets vocoder noise in speech pauses
         self.capture_out = None        # decoded 8 kHz audio (as played) while a capture runs
         self.external_rx = False       # True while receive comes from DAX IQ, not the waveform stream
+        self.worker_beat = 0.0          # last time the worker loop came round (watchdog)
 
     # ---- lifecycle (called by the waveform core) ---------------------
     def activate(self) -> None:
@@ -197,6 +198,7 @@ class ModeEngine:
     # ---- worker ------------------------------------------------------
     def _worker(self) -> None:
         while self._running:
+            self.worker_beat = time.monotonic()
             did = False
             try:
                 mic = self._txq.get_nowait()

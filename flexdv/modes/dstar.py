@@ -91,7 +91,7 @@ class DstarEngine(AmbeEngine):
         self.status.detail = f"TX {h.my1}/{h.my2.strip() or '-'} -> {h.ur.strip()}"
         log.info("D-STAR TX header MY %s/%s UR %s RPT1 %s RPT2 %s, polarity %s, preamble %d bytes",
                  h.my1, h.my2, h.ur, h.rpt1, h.rpt2, "inverted" if self.tx_inverted() else "normal", pre)
-        if self._dev() is None:
+        if (self.ctx.ambe.dev if self.ctx.ambe else None) is None:     # no stick I/O on the radio loop
             self.status.detail += " (no AMBE stick: sending silence)"
 
     def encode_voice(self, pcm8k: np.ndarray) -> None:

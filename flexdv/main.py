@@ -231,8 +231,63 @@ class App:
         # (FLEX-8000), so the in-radio copy only shares the AMBE stick with the Pi
         return "ambe_relay" if await running_in_radio(self.config) else "waveform"
 
+    async def _health(self) -> None:
+        """Every 30 s a one-line health report; if the radio loop or the active
+        mode's worker stalls for 3 s, dump every thread's stack into the log."""
+        import faulthandler
+        import sys
+        import threading
+        import time as _t
+        try:
+            faulthandler.register(signal.SIGUSR1, all_threads=True)   # manual: systemctl kill -s USR1 flexdv
+        except (AttributeError, ValueError):
+            pass
+        loop_beat = [_t.monotonic()]
+        stop = threading.Event()
+
+        def watch():
+            dumped = float("-inf")
+            while not stop.wait(1.0):
+                now = _t.monotonic()
+                wf = self.waveform
+                eng = wf.engines.get(wf.active_mode) if wf and wf.active_mode else None
+                stalled = []
+                if now - loop_beat[0] > 3:
+                    stalled.append(f"radio loop {now - loop_beat[0]:.0f} s")
+                if eng is not None and eng._running and eng.worker_beat and now - eng.worker_beat > 3:
+                    stalled.append(f"{eng.short} worker {now - eng.worker_beat:.0f} s")
+                if stalled and now - dumped > 60:
+                    dumped = now
+                    log.error("STALL: %s - thread stacks follow", ", ".join(stalled))
+                    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        threading.Thread(target=watch, name="watchdog", daemon=True).start()
+        last = {}
+        n = 0
+        while True:
+            await asyncio.sleep(1)
+            loop_beat[0] = _t.monotonic()
+            n += 1
+            if n % 30:
+                continue
+            wf = self.waveform
+            eng = wf.engines.get(wf.active_mode) if wf and wf.active_mode else None
+            if eng is None:
+                continue
+            d = eng.diag
+            rx, tx = d.get("rx_packets", 0), d.get("tx_packets", 0)
+            drx, dtx = rx - last.get("rx", rx), tx - last.get("tx", tx)
+            last.update(rx=rx, tx=tx)
+            dev = self.ctx.ambe.dev
+            log.info("health %s: radio packets rx +%d tx +%d in 30 s, worker %s (%.1f s ago), rx queue %d, "
+                     "state %s, AMBE %s fails %s stale %s, threads %d", eng.short, drx, dtx,
+                     "alive" if eng._thread and eng._thread.is_alive() else "DEAD",
+                     _t.monotonic() - eng.worker_beat if eng.worker_beat else -1, eng._rxq.qsize(),
+                     eng.status.state, "ok" if dev else "none", getattr(dev, "fails", "-"),
+                     getattr(dev, "stale", "-"), threading.active_count())
+
     async def run(self, web_port: int) -> None:
         self.role = await self._decide_role()
+        asyncio.ensure_future(self._health())
         await WebServer(self, port=web_port).start()
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
