@@ -156,6 +156,7 @@ class M17Engine(ModeEngine):
                     self._pol_time = time.monotonic()
                     self._rx_lsf_ok = True
                     self._rx_lich.clear()
+                    self.new_over()
                     self.status.state = "rx"
                     self.heard(m17lib.callsign(lsf.src), m17lib.callsign(lsf.dst), fr.score)
                 else:
@@ -180,6 +181,7 @@ class M17Engine(ModeEngine):
                         self.status.state = "idle"
                         self._rx_lsf_ok = False
                         demod.locked_phase = None
+                        self.new_over()
 
     def _conceal(self) -> None:
         """Lost frame inside a transmission: repeat the last 40 ms at half level

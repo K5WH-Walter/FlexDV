@@ -526,3 +526,28 @@ def test_voice_gate_quiets_pauses_not_speech():
     assert abs(rms(y[:8000]) / rms(x[:8000]) - 1) < 0.01            # speech untouched
     assert rms(y[12000:24000]) < 0.15 * rms(x[12000:24000])           # pause ~20 dB down
     assert rms(y[-6000:]) > 0.95 * rms(x[-6000:])                     # reopens on speech
+
+
+def test_voice_gate_survives_dropout_in_pause(monkeypatch):
+    """A weak-signal dropout mid-pause must not make the gate treat noise as speech."""
+    import time as _t
+    import numpy as np
+    from flexdv.dsp import VoiceGate
+    clock = [1000.0]
+    monkeypatch.setattr(_t, "monotonic", lambda: clock[0])
+    rng = np.random.default_rng(2)
+    speech = (0.1 * np.sin(2 * np.pi * 300 * np.arange(320) / 8000)).astype(np.float32)
+    noise = lambda: (0.003 * rng.standard_normal(320)).astype(np.float32)
+    g = VoiceGate(depth_db=40)
+    for _ in range(25):
+        clock[0] += 0.04; g(speech)
+    for _ in range(25):
+        clock[0] += 0.04; g(noise())
+    clock[0] += 1.5                      # 1.5 s of failed frames, no audio at all
+    out = [g(noise()) for _ in range(25) if not clock.__setitem__(0, clock[0] + 0.04)]
+    rms = float(np.sqrt(np.mean(np.concatenate(out[-10:]) ** 2)))
+    assert rms < 0.003 * 0.05
+    # and a fresh over that starts with noise is also quiet
+    g.reset()
+    out = [g(noise()) for _ in range(25)]
+    assert float(np.sqrt(np.mean(np.concatenate(out[-10:]) ** 2))) < 0.003 * 0.05

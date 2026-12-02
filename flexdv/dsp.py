@@ -203,8 +203,13 @@ class VoiceGate:
         self.release_blocks = max(1.0, release_ms / 20)
         self.reset()
 
+    # decoded Codec2/AMBE speech peaks sit around -20..-30 dBFS; starting the
+    # tracker here means pause noise heard first is never mistaken for speech
+    START_REF_DB = -25.0
+    IDLE_RESET_S = 4.0             # no audio this long = a new over (dropouts are shorter)
+
     def reset(self) -> None:
-        self.ref_db = -200.0       # speech peak tracker
+        self.ref_db = self.START_REF_DB   # speech peak tracker
         self.floor_db = 0.0        # background-noise tracker (lower envelope)
         self.atten_db = 0.0        # current attenuation
         self.quiet = 0             # blocks since speech
@@ -213,7 +218,7 @@ class VoiceGate:
     def __call__(self, pcm: np.ndarray) -> np.ndarray:
         import time
         now = time.monotonic()
-        if now - self._last > 0.6:           # new over: forget the last talker's level
+        if now - self._last > self.IDLE_RESET_S:   # long silence: new over
             self.reset()
         self._last = now
         if self.depth_db <= 0:

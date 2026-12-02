@@ -251,6 +251,11 @@ class ModeEngine:
                 time.sleep(0.002)
 
     # ---- helpers for subclasses --------------------------------------
+    def new_over(self) -> None:
+        """A transmission started or ended: forget the last talker's level."""
+        if self._gate is not None:
+            self._gate.reset()
+
     def play_voice(self, pcm8k: np.ndarray) -> None:
         gain = 10 ** (self.ctx.config.get("radio", "rx_volume_db", default=0.0) / 20)
         if self._gate is None:
