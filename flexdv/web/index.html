@@ -113,7 +113,7 @@
   </div>
   <div class="card">
     <h2>Station status</h2>
-    <p class="hint">Pick a digital mode on any slice in SmartSDR. Only one slice can run a digital mode at a time.</p>
+    <p class="hint">Pick a digital mode on any slice in SmartSDR. For satellites, put two slices in the same mode: the TX slice is the uplink, the other the downlink (turn on full duplex in SmartSDR).</p>
     <div class="kv" id="st-kv"></div>
   </div>
   <div class="card">
@@ -607,7 +607,7 @@ async function poll() {
     const prole = $("#p-role"); prole.style.display = s.role === "ambe_relay" ? "" : "none";
     if (s.role === "ambe_relay") prole.textContent = "AMBE relay" + (s.ambe.relay_clients && s.ambe.relay_clients.length ? ": " + s.ambe.relay_clients.join(", ") : " (no clients yet)");
     const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
-    $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` : "none");
+    $("#p-mode").textContent = "mode: " + (w.active_mode ? `${w.active_mode} slice ${w.active_slice}` + (w.split ? ` + TX slice ${w.split.uplink} (split)` : "") : "none");
     $("#p-mode").className = "pill" + (w.active_mode ? " on" : "");
     const pa = $("#p-ambe"); pa.textContent = s.ambe.found ? "AMBE: " + s.ambe.where : "AMBE: none"; pa.className = "pill" + (s.ambe.found ? " on" : " warn");
     const pn = $("#p-net"); pn.textContent = "net: " + (s.network.mode ? `${s.network.mode} ${s.network.state}` : "idle");
@@ -620,6 +620,8 @@ async function poll() {
                 ["Active mode", w.active_mode ? `${act.name} (${act.operation})` : "none"], ["State", act.state || "-"],
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
+    if (w.split) { const L = i => String.fromCharCode(65 + i);
+      kv.splice(3, 0, ["Satellite split", `receive slice ${L(w.split.downlink)} ${w.split.downlink_mhz ? w.split.downlink_mhz.toFixed(5) : "-"} MHz, transmit slice ${L(w.split.uplink)} ${w.split.uplink_mhz ? w.split.uplink_mhz.toFixed(5) : "-"} MHz, full duplex`]); }
     $("#st-kv").innerHTML = ""; kv.forEach(([k, v]) => $("#st-kv").append(el("div", {text: k}), el("div", {class: "mono", text: v ?? "-"})));
     const box = $("#st-modes"); box.innerHTML = "";
     (s.modes || []).forEach(m => { const c = el("div", {class: "caps"});

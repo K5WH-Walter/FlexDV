@@ -42,6 +42,8 @@ class VitaPacket:
     stream_id: int
     class_id: int
     payload: bytes
+    ts_int: int = 0
+    ts_frac: int = 0
 
     @property
     def is_waveform_in(self) -> bool:
@@ -60,11 +62,11 @@ class VitaPacket:
 def parse(data: bytes) -> VitaPacket | None:
     if len(data) < HEADER_SIZE:
         return None
-    ptype, tstype, length, sid, cid, _ti, _tf = HEADER.unpack_from(data)
+    ptype, tstype, length, sid, cid, ti, tf = HEADER.unpack_from(data)
     if (cid >> 32) & 0xFFFFFF != FLEX_OUI:
         return None
     end = min(len(data), length * 4)
-    return VitaPacket(ptype, tstype & 0x0F, sid, cid, bytes(data[HEADER_SIZE:end]))
+    return VitaPacket(ptype, tstype & 0x0F, sid, cid, bytes(data[HEADER_SIZE:end]), ti, tf)
 
 
 class AudioPacketizer:

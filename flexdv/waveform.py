@@ -7,6 +7,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 
+import numpy as np
+
 
 from . import __version__
 from .config import Config
@@ -19,6 +21,7 @@ WAVEFORM_PREFIX = "FlexDV-"
 TX_TIMEOUT_S = 180          # hard limit on one transmission
 
 
+SPLIT_UPLINK_FILTER = (100, 2800)
 # SmartSDR's built-in modes; any other slice mode is a waveform (FlexDV's or another one)
 RADIO_MODES = {"USB", "LSB", "AM", "SAM", "FM", "NFM", "DFM", "CW", "DIGU", "DIGL", "RTTY"}
 
@@ -118,6 +121,9 @@ class Waveform:
         self._saved_rit: tuple | None = None
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
+        self.split_slice: int | None = None       # satellite split: the uplink (TX) slice
+        self._split_saved: dict | None = None
+        self._demux_reset()
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -163,6 +169,7 @@ class Waveform:
         await self._restore_rit()
         await self._restore_agc()
         await self._restore_offset()
+        await self._restore_split_slice()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
@@ -211,9 +218,15 @@ class Waveform:
             return
         samples = pkt.mono()
         if direction == "rx":
-            out = engine.rx_packet(samples)
-            if self.transmitting:
-                return                      # freedv-flex sends no receive audio while transmitting
+            if self.split_slice is not None:
+                if self._demux(pkt, samples):
+                    out = engine.rx_packet(samples)       # downlink: decode it, full duplex
+                else:
+                    out = np.zeros(len(samples), dtype=np.float32)   # uplink slice: silence
+            else:
+                out = engine.rx_packet(samples)
+                if self.transmitting:
+                    return                  # freedv-flex sends no receive audio while transmitting
         else:
             # Transmit audio only between PTT and the end of our tail.  The radio
             # unkeys only after the waveform goes quiet on the TX stream (~10 ms,
@@ -279,13 +292,17 @@ class Waveform:
             self._daxiq_check()
         if "rxant" in kv:
             s.rxant = kv["rxant"]
-        if "xit_on" in kv and self._saved_xit is None:
+        # remember the operator's settings, not the ones FlexDV set (per slice)
+        mine_x = (self._saved_xit is not None and self._saved_xit[0] == sid) or \
+            (self._split_saved is not None and self._split_saved["sid"] == sid)
+        mine_r = self._saved_rit is not None and self._saved_rit[0] == sid
+        if "xit_on" in kv and not mine_x:
             s.xit_on = kv["xit_on"]
-        if "xit_freq" in kv and self._saved_xit is None:
+        if "xit_freq" in kv and not mine_x:
             s.xit_freq = kv["xit_freq"]
-        if "rit_on" in kv and self._saved_rit is None:
+        if "rit_on" in kv and not mine_r:
             s.rit_on = kv["rit_on"]
-        if "rit_freq" in kv and self._saved_rit is None:
+        if "rit_freq" in kv and not mine_r:
             s.rit_freq = kv["rit_freq"]
         if "repeater_offset_dir" in kv and self._saved_offset is None:
             s.offset_dir = kv["repeater_offset_dir"]
@@ -300,35 +317,164 @@ class Waveform:
         if "agc_threshold" in kv and self._saved_agc is None:
             s.agc_threshold = kv["agc_threshold"]
         if "filter_lo" in kv or "filter_hi" in kv:
-            s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
+            if not (self._split_saved is not None and self._split_saved["sid"] == sid):
+                s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             if sid == self.active_slice:
-                log.info("slice %d filter now %s .. %s Hz", sid, s.filter_lo, s.filter_hi)
+                log.info("slice %d filter now %s .. %s Hz", sid, kv.get("filter_lo", s.filter_lo),
+                         kv.get("filter_hi", s.filter_hi))
         if kv.get("in_use") == "0":
             s.in_use = False
             self._check_conflicts()
+            if sid == self.split_slice:
+                self._split_check()
             if sid == self.active_slice:
+                if self.split_slice is not None:
+                    self._leave_split("the downlink slice closed")
                 self._set_active(None, None)
             return
         if kv.get("in_use") == "1":
             s.in_use = True
         if "mode" not in kv:
+            if "tx" in kv:
+                self._split_check()                 # the TX slice moved
             return
         s.mode = kv["mode"]
         self._check_conflicts()
         if s.mode in self.regs:
             if sid == self.active_slice and s.mode == self.active_mode:
+                self._split_check()
                 return                              # repeated status, nothing changed
             if self.active_slice is not None and self.active_slice != sid:
-                # One digital slice at a time.  Never change the operator's other
-                # slice (v0.3.1 did, and fought SmartSDR); just stay on the first.
-                log.warning("slice %d also selected %s; FlexDV stays on slice %d (one digital slice at a time)",
-                            sid, s.mode, self.active_slice)
+                if s.mode == self.active_mode:
+                    self._split_check()             # two slices in the same mode: satellite split
+                else:
+                    # Never change the operator's other slice (v0.3.1 did, and fought
+                    # SmartSDR); just stay on the first.
+                    log.warning("slice %d selected %s while slice %d runs %s; FlexDV stays on slice %d",
+                                sid, s.mode, self.active_slice, self.active_mode, self.active_slice)
                 return
             self._set_active(sid, s.mode)
-        elif sid == self.active_slice:
-            self._set_active(None, None)
+        else:
+            if sid == self.split_slice:
+                self._split_check()
+            if sid == self.active_slice:
+                if self.split_slice is not None:
+                    self._leave_split("the downlink slice left the mode")
+                self._set_active(None, None)
+
+    # ---- satellite split: receive one slice (downlink), transmit another (uplink) ----
+    def _split_pair(self) -> tuple[int, int] | None:
+        """(downlink, uplink) when two slices run FlexDV's active mode and one of them
+        is the TX slice; None otherwise."""
+        if self.active_mode is None:
+            return None
+        same = [sid for sid, st in sorted(self.slices.items()) if st.in_use and st.mode == self.active_mode]
+        if len(same) < 2:
+            return None
+        txs = [sid for sid in same if self.slices[sid].tx]
+        if len(txs) != 1:
+            return None if self.split_slice is None else (self.active_slice, self.split_slice)
+        up = txs[0]
+        down = next(sid for sid in same if sid != up)
+        return down, up
+
+    def _split_check(self) -> None:
+        pair = self._split_pair()
+        if pair is None:
+            if self.split_slice is not None:
+                self._leave_split("only one slice runs the mode now")
+            return
+        down, up = pair
+        if (down, up) == (self.active_slice, self.split_slice):
+            return
+        asyncio.ensure_future(self._enter_split(down, up))
+
+    async def _enter_split(self, down: int, up: int) -> None:
+        eng = self.engines[self.active_mode]
+        old_up = self.split_slice
+        if old_up is not None and old_up != up:
+            await self._restore_split_slice()
+        if down != self.active_slice:
+            # the downlink takes FlexDV's receive setup (filter, RIT, AGC)
+            await self._restore_xit()
+            await self._restore_rit()
+            await self._restore_agc()
+            self.active_slice = down
+            await self._mode_setup(down, eng)
+        self.split_slice = up
+        s = self.slices.get(up)
+        if self._split_saved is None and s is not None:
+            self._split_saved = {"sid": up, "xit_on": s.xit_on, "xit_freq": s.xit_freq,
+                                 "lo": s.filter_lo, "hi": s.filter_hi}
+        xit = eng.xit_hz()
+        if xit:
+            await self.api.command(f"slice set {up} xit_on=1 xit_freq={xit}")
+        # a narrow receive filter on the uplink slice tells its audio apart from the
+        # downlink's: the radio interleaves both slices' audio on one stream
+        await self.api.command(f"filt {up} {SPLIT_UPLINK_FILTER[0]} {SPLIT_UPLINK_FILTER[1]}")
+        self._demux_reset()
+        eng.full_duplex = True
+        L = lambda i: chr(ord("A") + i) if 0 <= i < 26 else str(i)
+        log.info("satellite split: %s receives on slice %s (downlink, %.6f MHz) and transmits on slice %s "
+                 "(uplink, %.6f MHz), full duplex", eng.short, L(down), self.slices[down].rf_mhz, L(up),
+                 self.slices[up].rf_mhz if up in self.slices else 0.0)
+
+    async def _restore_split_slice(self) -> None:
+        sv, self._split_saved = self._split_saved, None
+        if sv is None:
+            return
+        sid = sv["sid"]
+        if sid in self.slices and self.slices[sid].in_use:
+            await self.api.command(f"slice set {sid} xit_on={sv['xit_on']} xit_freq={sv['xit_freq']}")
+            if sv["lo"] and sv["hi"]:
+                await self.api.command(f"filt {sid} {sv['lo']} {sv['hi']}")
+
+    def _leave_split(self, why: str) -> None:
+        if self.split_slice is None:
+            return
+        log.info("satellite split ended (%s): back to one slice", why)
+        self.split_slice = None
+        if self.active_mode:
+            self.engines[self.active_mode].full_duplex = False
+        asyncio.ensure_future(self._restore_split_slice())
+
+    def _demux_reset(self) -> None:
+        self._dmx_last: tuple[int, int] | None = None
+        self._dmx_idx = 0
+        self._dmx_hf = [0.0, 0.0]
+        self._dmx_n = [0, 0]
+        self._dmx_down = 0
+        self._dmx_paired = 0.0
+
+    def _demux(self, pkt, samples) -> bool:
+        """True if this receive packet is the downlink slice's.  With two slices in the
+        mode the radio sends a pair of packets per 5.3 ms block on the same stream id,
+        microseconds apart; the downlink is the one with the wide filter."""
+        ts = (pkt.ts_int, pkt.ts_frac)
+        last = self._dmx_last
+        near = last is not None and ts[0] - last[0] in (0, 1) and \
+            0 <= (ts[0] - last[0]) * 10 ** 12 + ts[1] - last[1] < 10 ** 9      # < 1 ms
+        idx = 1 if (near and self._dmx_idx == 0) else 0
+        self._dmx_last, self._dmx_idx = ts, idx
+        if idx == 1:
+            self._dmx_paired = time.monotonic()
+        elif time.monotonic() - self._dmx_paired > 0.5:
+            return True                              # one stream only: it is the downlink
+        if len(samples) > 8:
+            p = float(np.mean(samples ** 2)) + 1e-12
+            hf = float(np.mean(np.diff(samples) ** 2)) / p    # high-frequency share
+            self._dmx_hf[idx] = 0.97 * self._dmx_hf[idx] + 0.03 * hf
+            self._dmx_n[idx] += 1
+            if min(self._dmx_n) > 30:
+                down = 0 if self._dmx_hf[0] >= self._dmx_hf[1] else 1
+                if down != self._dmx_down:
+                    log.info("satellite split: downlink audio is packet %d of each pair", down + 1)
+                    self._dmx_down = down
+        return idx == self._dmx_down
 
     def _set_active(self, sid: int | None, mode: str | None) -> None:
+        if self.split_slice is not None and (mode is None or mode != self.active_mode):
+            self._leave_split("mode changed")
         if self.active_mode and self.active_mode != mode:
             self.engines[self.active_mode].deactivate()
             asyncio.ensure_future(self._stop_daxiq())
@@ -577,11 +723,12 @@ class Waveform:
             eng.rx_resumed()
             return
         handle = kv.get("tx_client_handle")
-        slice_ = self.slices.get(self.active_slice)
+        slice_ = self.slices.get(self.split_slice if self.split_slice is not None else self.active_slice)
         if state == "PTT_REQUESTED" and (handle is None or slice_ is None or not slice_.tx
                                          or int(handle, 16) != slice_.client_handle):
             log.warning("PTT ignored: transmit slice is not FlexDV's slice %s (tx=%s, keyed by client %s, "
-                        "slice owned by %08x)", self.active_slice, slice_.tx if slice_ else "?", handle,
+                        "slice owned by %08x)", self.split_slice if self.split_slice is not None else self.active_slice,
+                        slice_.tx if slice_ else "?", handle,
                         slice_.client_handle if slice_ else 0)
             return
         if handle is None or slice_ is None or int(handle, 16) != slice_.client_handle or not slice_.tx:
@@ -696,4 +843,9 @@ class Waveform:
                 "channel_mhz": (s.rf_mhz + self.engines[self.active_mode].channel_offset_hz() / 1e6)
                 if s and self.active_mode and hasattr(self.engines[self.active_mode], "channel_offset_hz") else None,
                 "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid,
-                "conflicts": self.conflicts()}
+                "conflicts": self.conflicts(),
+                "split": None if self.split_slice is None else {
+                    "downlink": self.active_slice, "uplink": self.split_slice,
+                    "downlink_mhz": s.rf_mhz if s else None,
+                    "uplink_mhz": self.slices[self.split_slice].rf_mhz if self.split_slice in self.slices else None,
+                    "downlink_packet": self._dmx_down + 1}}

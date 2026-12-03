@@ -400,7 +400,9 @@ def test_m17_receive_via_daxiq(cfg):
     assert "stream remove 0x20000004" in cmds
 
 
-def test_second_digital_slice_is_left_alone(cfg):
+def test_second_slice_in_the_same_mode_becomes_the_split_pair(cfg):
+    """Two slices in one FlexDV mode = satellite split (v0.11): the TX slice is the uplink,
+    the other the downlink.  Neither slice's mode is ever changed by FlexDV."""
     async def go():
         radio = MockRadio()
         await radio.start()
@@ -411,11 +413,11 @@ def test_second_digital_slice_is_left_alone(cfg):
         await asyncio.sleep(0.1)
         radio.status("slice 2 mode=M17 tx=0 client_handle=0x1A2B3C4D RF_frequency=441.40 in_use=1")
         await asyncio.sleep(0.2)
-        active, before_stop = wf.active_slice, list(radio.commands)
+        active, before_stop = (wf.active_slice, wf.split_slice), list(radio.commands)
         await wf.stop()
         return before_stop, active
     cmds, active = asyncio.run(go())
-    assert active == 0
+    assert active == (2, 0)
     assert not any(c.startswith("slice set") and " mode=" in c for c in cmds)   # neither slice's mode is touched (agc_mode is fine)
 
 
@@ -2281,3 +2283,97 @@ def test_waveform_warns_about_another_waveform_slice(cfg, caplog):
         asyncio.run(go())
     assert out["with"] == [{"slice": 1, "letter": "B", "mode": "FDVU"}] and out["usb"] == []
     assert "slice B is in FDVU, another waveform" in caplog.text
+
+
+# ---------------- satellite split: downlink slice + uplink slice, full duplex ----------------
+def test_satellite_split_roles_follow_the_tx_slice(cfg):
+    from flexdv.modes.dmr import DmrEngine
+    out = {}
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        eng = DmrEngine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=0 client_handle=0x1A2B3C4D RF_frequency=436.888000 "
+                     "xit_on=0 xit_freq=0 filter_lo=100 filter_hi=2800 in_use=1")
+        await asyncio.sleep(0.2)
+        radio.status("slice 1 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.925000 "
+                     "xit_on=0 xit_freq=0 filter_lo=300 filter_hi=3000 in_use=1")
+        await asyncio.sleep(0.3)
+        out["split"] = wf.describe()["split"]
+        out["full_duplex"] = eng.full_duplex
+        radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
+        await asyncio.sleep(0.1)
+        out["tx"] = (wf.transmitting, eng.transmitting)
+        radio.status("interlock state=UNKEY_REQUESTED tx_client_handle=0x1A2B3C4D")
+        radio.status("interlock state=READY")
+        await asyncio.sleep(0.1)
+        radio.status("slice 0 tx=1")                     # TX moved to the 70 cm slice: roles swap
+        radio.status("slice 1 tx=0")
+        await asyncio.sleep(0.4)
+        out["swapped"] = wf.describe()["split"]
+        radio.status("slice 0 mode=USB")                 # one slice left in the mode
+        await asyncio.sleep(0.3)
+        out["after"] = (wf.describe()["split"], wf.active_slice, eng.full_duplex)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert out["split"]["downlink"] == 0 and out["split"]["uplink"] == 1 and out["full_duplex"]
+    assert out["tx"] == (True, True)
+    assert "slice set 1 xit_on=1 xit_freq=-5000" in radio.commands and "filt 1 100 2800" in radio.commands
+    assert out["swapped"]["downlink"] == 1 and out["swapped"]["uplink"] == 0
+    assert "slice set 1 xit_on=0 xit_freq=0" in radio.commands and "filt 1 300 3000" in radio.commands
+    assert out["after"] == (None, 1, False)
+
+
+def test_satellite_split_demux_finds_the_downlink():
+    """The radio interleaves both slices on one stream id: a pair of packets per block,
+    ~60 us apart.  The downlink is the wide-filter one, whichever comes first."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(1)
+    box = np.ones(9) / 9                              # ~2.6 kHz low-pass, like a 100-2800 Hz slice filter
+    for wide_first in (True, False):
+        wf = Waveform.__new__(Waveform)
+        wf._demux_reset()
+        picks = []
+        t = 0
+        for k in range(200):
+            wide = rng.standard_normal(128).astype(np.float32) * 0.5
+            narrow = np.convolve(rng.standard_normal(136), box, "valid")[:128].astype(np.float32) * 0.9
+            first, second = (wide, narrow) if wide_first else (narrow, wide)
+            for j, smp in enumerate((first, second)):
+                frac = t + j * 60_000_000 + int(rng.integers(0, 20_000_000))    # ps
+                pkt = SimpleNamespace(ts_int=1000 + frac // 10 ** 12, ts_frac=frac % 10 ** 12)
+                picks.append((wf._demux(pkt, smp), (j == 0) == wide_first))
+            t += 5_333_333_333
+        tail = picks[200:]
+        assert all(got == is_wide for got, is_wide in tail)
+
+
+def test_full_duplex_keeps_decoding_while_transmitting(cfg):
+    import time as _t
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dmr import DmrEngine
+    cfg.update({"station": {"dmr_id": 3214094}})
+    bb = _dmr_air(cfg, 60)
+    y = np.real(FmSubcarrier(fc=5150.0, hz_per_unit=1296.0, amp=0.5).modulate_iq(bb)).astype(np.float32)
+    y = np.concatenate([np.zeros(3000, np.float32), y, np.zeros(8000, np.float32)])
+    for fdx in (False, True):
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        eng = DmrEngine(ctx)
+        eng.activate()
+        eng.full_duplex = fdx
+        eng.transmitting = True                        # keyed on the uplink the whole time
+        for i in range(0, len(y), 128):
+            eng.rx_packet(y[i:i + 128])
+            if i % 4096 == 0:
+                _t.sleep(0.01)
+        _t.sleep(1.0)
+        eng.flush_decoder()
+        eng.deactivate()
+        assert (eng.diag["voice_bursts"] > 15) == fdx

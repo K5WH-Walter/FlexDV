@@ -75,6 +75,7 @@ class ModeEngine:
         self._gate = None              # VoiceGate, quiets vocoder noise in speech pauses
         self.capture_out = None        # decoded 8 kHz audio (as played) while a capture runs
         self.external_rx = False       # True while receive comes from DAX IQ, not the waveform stream
+        self.full_duplex = False       # satellite split: keep receiving the downlink while transmitting
         self.worker_beat = 0.0          # last time the worker loop came round (watchdog)
 
     # ---- lifecycle (called by the waveform core) ---------------------
@@ -269,7 +270,7 @@ class ModeEngine:
             try:
                 rx = self._rxq.get_nowait()
                 did = True
-                if not self.transmitting:
+                if not self.transmitting or self.full_duplex:
                     if isinstance(rx, tuple):          # raw DAX IQ payload(s)
                         # Batch ~40 ms: one DSP pass per batch instead of per tiny packet
                         # (packet-at-a-time cost half a Pi 4 core at 192 kS/s).

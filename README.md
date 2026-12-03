@@ -183,6 +183,12 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   config, about 320,000 DMR users; updates nightly at 03:00 or on demand, falls back to a daily GitHub
   mirror when radioid.net can't be reached).
 
+- **Satellite split** (v0.11.0): two slices in the same FlexDV mode = downlink + uplink, e.g.
+  D-STAR through SO-131 (145.925 up, 436.888 down). The TX slice is the uplink; FlexDV
+  receives the downlink while transmitting (SmartSDR full duplex). The radio interleaves
+  both slices' audio on one stream (a pair of packets per 5.3 ms block); FlexDV takes the
+  pair apart and identifies the downlink by its wide filter (the uplink slice gets 100-2800 Hz).
+
 The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
 
 ## Layout
