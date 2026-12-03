@@ -1192,10 +1192,24 @@ def test_mic_gain_and_limiter_before_the_vocoder(cfg):
     eng.start_tx()
     hot = np.full(160, 0.99, dtype=np.float32)               # a mic at full scale
     out = eng._mic_level(hot)
-    assert abs(out[0] - 0.99 * 10 ** (-10 / 20)) < 1e-3      # Fusion default -10 dB
+    assert abs(out[0] - 0.99 * 10 ** (-16 / 20)) < 1e-3      # Fusion default -16 dB
     cfg.update({"ysf": {"mic_gain_db": 12}})
     out = eng._mic_level(hot)
     assert out.max() < 1.0                                   # soft limit, never hard clip
     cfg.update({"ysf": {"mic_gain_db": "junk"}})
     assert eng._mic_level(hot).max() < 1.0                   # bad setting falls back
     eng.end_tx()
+
+
+def test_ysf_tx_polarity_survives_idle_time_and_restart(cfg):
+    """v0.5.3: after 10 s without Fusion the TX polarity fell back to normal; the
+    Yaesu (AMS) then dropped to analog FM and nothing worked either way."""
+    from flexdv.modes.ysf import YsfEngine
+    bb = _ysf_air(cfg, 60)
+    rx, _ = _ysf_rx(cfg, bb, invert=True)                 # an inverted Yaesu is heard
+    assert rx.tx_inverted()
+    rx._pol, rx._pol_time = None, 0.0                    # receiver lock dropped after silence
+    assert rx.tx_inverted()
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    assert YsfEngine(ctx).tx_inverted()                  # and after a restart

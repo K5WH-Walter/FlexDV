@@ -112,7 +112,7 @@ class DstarEngine(AmbeEngine):
             return True
         if mode == "normal":
             return False
-        return self._heard_polarity < 0
+        return self.learned_inverted()
 
     def _ambe(self, op: str, arg):
         """encode/decode on the stick; if the link to it drops (radio relay
@@ -230,9 +230,9 @@ class DstarEngine(AmbeEngine):
         pol = self.rx.pol
         self.diag["rx_polarity"] = "inverted" if pol < 0 else "normal"
         if pol != self._heard_polarity:
-            log.info("D-STAR station received with %s polarity; transmit polarity (auto) now %s",
-                     self.diag["rx_polarity"], "inverted" if pol < 0 else "normal")
+            log.info("D-STAR station received with %s polarity", self.diag["rx_polarity"])
         self._heard_polarity = pol
+        self.remember_polarity(pol < 0)
 
     def _start_over(self, h: D.Header | None) -> None:
         self.status.state = "rx"

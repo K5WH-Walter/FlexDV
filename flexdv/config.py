@@ -98,6 +98,7 @@ DEFAULTS: dict[str, Any] = {
             "dial_is_channel": True,  # XIT/RIT so the dial shows the D-STAR channel
             "tx_level_db": 0.0,    # deviation trim (0 dB = 1.2 kHz)
             "tx_polarity": "auto",  # auto (match the last station heard) | normal | inverted
+            "learned_inverted": False,  # set by auto: polarity of the last D-STAR station heard
             "preamble_ms": 300,    # bit sync before the header (Icom radios like >= 250 ms)
         },
         "reflectors": [
@@ -115,8 +116,9 @@ DEFAULTS: dict[str, Any] = {
                "offset_hz": 5000, "dial_is_channel": True,
                "tx_level_db": 0.0,      # deviation trim (0 dB = +-2.7 kHz outer symbols)
                "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
+               "learned_inverted": False,  # set by auto: polarity of the last Fusion station heard
                "preamble_ms": 200},
-        "mic_gain_db": -10.0,           # mic level into the vocoder (AMBE+2 is easily over-driven)
+        "mic_gain_db": -16.0,           # mic level into the vocoder (AMBE+2 is easily over-driven)
         "reflectors": [
             {"name": "America Link", "host": "", "port": 42000},
         ],

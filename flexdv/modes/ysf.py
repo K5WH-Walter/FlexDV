@@ -50,7 +50,7 @@ class YsfEngine(AmbeEngine):
     symbol_rate = 4800
     rx_filter = (200, 10000)
     tx_filter = (100, 10000)
-    default_mic_gain_db = -10.0      # K5WH: Fusion TX "far over-driven" at 0 dB
+    default_mic_gain_db = -16.0      # K5WH: far over-driven at 0 dB, much better at -20 ("a little higher")
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -87,7 +87,9 @@ class YsfEngine(AmbeEngine):
         mode = str(self._rf("tx_polarity", "auto")).lower()
         if mode in ("inverted", "normal"):
             return mode == "inverted"
-        return bool(self._pol)
+        # v0.5.3 used the receiver's lock, which is dropped after 10 s of silence:
+        # the next transmission went out "normal" and the Yaesu stopped decoding.
+        return self.learned_inverted()
 
     def on_tx_start(self) -> None:
         if self.network_mode:
@@ -177,6 +179,7 @@ class YsfEngine(AmbeEngine):
             d["rx_polarity"] = "inverted" if pol else "normal"
             log.info("Fusion station received with %s polarity", d["rx_polarity"])
         self._pol, self._pol_time = pol, time.monotonic()
+        self.remember_polarity(bool(pol))
         want = int(self._rf("dg_id_rx", 0) or 0)
         if want and fich.dgid != want:
             return

@@ -113,6 +113,18 @@ class ModeEngine:
 
     default_mic_gain_db = 0.0
 
+    def learned_inverted(self) -> bool:
+        return bool(self.ctx.config.get(self.config_key, "rf", "learned_inverted", default=False))
+
+    def remember_polarity(self, inverted: bool) -> None:
+        """Keep the polarity the last station was heard with, across idle time and
+        restarts: transmitting with the wrong one makes a Yaesu with AMS fall back
+        to analog FM, and then nothing works either way."""
+        if inverted != self.learned_inverted():
+            self.ctx.config.update({self.config_key: {"rf": {"learned_inverted": bool(inverted)}}})
+            log.info("%s: transmit polarity (auto) is now %s, saved", self.short,
+                     "inverted" if inverted else "normal")
+
     def start_tx(self) -> None:
         log.info("%s transmit start (%s)", self.short, "network" if self.network_mode else "RF")
         self._mic_stats = [0.0, 0.0, 0]
