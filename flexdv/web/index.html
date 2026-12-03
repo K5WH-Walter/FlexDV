@@ -131,7 +131,7 @@
   </div>
   <div class="card">
     <h2>User database</h2>
-    <p class="hint">RadioID's list of DMR and NXDN users, kept on this computer like a radio's digital contact list. It updates itself weekly; update it now after new IDs are issued.</p>
+    <p class="hint">RadioID's list of DMR and NXDN users, kept on this computer like a radio's digital contact list. RadioID publishes it nightly; FlexDV fetches it every night at the time shown, or now with Update now.</p>
     <div class="kv" id="db-kv"></div>
     <div class="row" style="margin-top:12px"><button class="btn" type="button" id="db-update">Update now</button><span class="hint" id="db-state"></span></div>
   </div>
@@ -676,6 +676,7 @@ async function pollHeard() {
       kv.append(el("div", {text: "DMR users"}), el("div", {class: "mono", text: (c.dmr || 0).toLocaleString()}),
                 el("div", {text: "NXDN users"}), el("div", {class: "mono", text: (c.nxdn || 0).toLocaleString()}),
                 el("div", {text: "Updated"}), el("div", {text: db.updated ? new Date(db.updated * 1000).toLocaleString() : "never"}),
+                el("div", {text: "Next update"}), el("div", {text: `nightly at ${String(db.update_hour ?? 3).padStart(2, "0")}:00 (this computer's time)`}),
                 el("div", {text: "Source"}), el("div", {class: "mono", text: db.sources.dmr || "-"}));
       $("#db-update").disabled = db.running;
       $("#db-state").textContent = db.running ? `${db.message}${db.bytes ? " (" + (db.bytes / 1e6).toFixed(1) + " MB)" : ""}` : (db.message || "");

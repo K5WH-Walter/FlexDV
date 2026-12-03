@@ -29,7 +29,8 @@ SOURCES = {
     "nxdn": ["https://radioid.net/static/nxdn.csv",
              "https://www.pistar.uk/downloads/NXDN.csv"],
 }
-AUTO_UPDATE_S = 7 * 24 * 3600
+AUTO_UPDATE_S = 26 * 3600      # missed a night (Pi was off): catch up at start
+NIGHTLY_HOUR = 3               # RadioID refreshes user.csv nightly; fetch it at 03:00 local time
 TIMEOUT_S = 60
 
 
@@ -135,10 +136,28 @@ class UserDb:
         self.db.execute("CREATE TABLE IF NOT EXISTS users_new (kind TEXT, id INTEGER, call TEXT, name TEXT, loc TEXT)")
         self.db.commit()
         self.progress = {"running": False, "message": "", "bytes": 0}
+        self.update_hour = NIGHTLY_HOUR
         self.on_updated = None          # called after a successful update (heard log re-lookup)
         self._thread: threading.Thread | None = None
-        if autostart and self.age_s() > AUTO_UPDATE_S:
-            self.update_async(reason="the list is empty or more than a week old")
+        self.update_hour = NIGHTLY_HOUR
+        if autostart:
+            if self.age_s() > AUTO_UPDATE_S:
+                self.update_async(reason="the list is empty or more than a day old")
+            threading.Thread(target=self._nightly, name="userdb-nightly", daemon=True).start()
+
+    def due(self, now: float | None = None) -> bool:
+        """Nightly: in the update hour (local time), once."""
+        now = time.time() if now is None else now
+        return time.localtime(now).tm_hour == self.update_hour and self.age_s() > 20 * 3600
+
+    def _nightly(self) -> None:
+        while True:
+            time.sleep(300)
+            try:
+                if self.due():
+                    self.update_async(reason=f"nightly update ({self.update_hour:02d}:00)")
+            except Exception:
+                log.exception("nightly user database update")
 
     # ---- status ----------------------------------------------------------------------
     def _meta(self, k: str, default: str = "") -> str:
@@ -157,6 +176,7 @@ class UserDb:
 
     def status(self) -> dict:
         return {"counts": self.counts(), "updated": float(self._meta("updated", "0") or 0),
+                "update_hour": self.update_hour,
                 "sources": {k: self._meta(f"source_{k}") for k in SOURCES}, **self.progress}
 
     # ---- lookups -----------------------------------------------------------------------

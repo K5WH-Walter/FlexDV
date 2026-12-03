@@ -2240,3 +2240,17 @@ def test_web_heard_endpoint(cfg):
         ws._srv.close()
     asyncio.run(go())
     assert out["h"]["now"][0]["name"] == "Walter Holmes" and out["h"]["db"]["counts"]["dmr"] == 3
+
+
+def test_userdb_updates_nightly(tmp_path):
+    import time as _t
+    from flexdv.userdb import UserDb
+    db = UserDb(tmp_path / "u.sqlite", autostart=False)
+    at3 = _t.mktime(_t.struct_time((2026, 12, 3, 3, 10, 0, 0, 0, -1)))
+    at4 = _t.mktime(_t.struct_time((2026, 12, 3, 4, 10, 0, 0, 0, -1)))
+    assert db.due(at3) and not db.due(at4)                     # never updated: due at 03:00
+    with db._lock:
+        db.db.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)", (str(_t.time()),))
+        db.db.commit()
+    assert not db.due(at3)                                     # already done today
+    assert db.status()["update_hour"] == 3

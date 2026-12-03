@@ -180,7 +180,7 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
 
 - **Heard tab** (v0.10.0): every station received, in every mode, RF and network, with
   callsign, name and location from RadioID's user database (`userdb.py`, SQLite next to the
-  config, about 320,000 DMR users; updates weekly or on demand, falls back to a daily GitHub
+  config, about 320,000 DMR users; updates nightly at 03:00 or on demand, falls back to a daily GitHub
   mirror when radioid.net can't be reached).
 
 The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
