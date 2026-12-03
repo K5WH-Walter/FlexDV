@@ -109,14 +109,17 @@ class NxdnEngine(AmbeEngine):
         except ValueError:
             return None
 
-    def _learn(self, ran: int | None, call: N.VCall | None) -> None:
+    def _learn(self, ran: int | None, call: N.VCall | None, partial: bool = False) -> None:
+        """partial: the call came from the SACCH superframe (late entry), which carries only
+        the first 9 bytes, so it fills in a template but never replaces one from a header."""
         upd = {}
         if ran is not None and ran != self._rf("learned_ran"):
             upd["learned_ran"] = ran
         if call is not None and call.msg == N.MSG_VCALL:
             if call.dst != self._rf("learned_tg"):
                 upd["learned_tg"] = call.dst
-            if call.template and call.template.hex() != self._rf("learned_vcall"):
+            if call.template and call.template.hex() != self._rf("learned_vcall") and \
+                    not (partial and self._rf("learned_vcall")):
                 upd["learned_vcall"] = call.template.hex()
         if upd:
             self.ctx.config.update({"nxdn": {"rf": upd}})
@@ -136,6 +139,12 @@ class NxdnEngine(AmbeEngine):
         if self.network_mode:
             self.status.detail = "NXDN network transmit is not available yet"
             return
+        if not self._my_id():
+            # ID 0 is not a valid NXDN unit ID: radios (AT-890) decode it and stay muted
+            self._call = None
+            self.status.detail = "Not transmitting: set your NXDN ID on the NXDN tab"
+            log.warning("NXDN: no NXDN ID set (NXDN tab); not transmitting")
+            return
         self._call = N.VCall(src=self._my_id(), dst=self._tg(), template=self._template())
         self.mod = FskModulator(TX_TAPS, SPS, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
                                 invert=self.tx_inverted())
@@ -147,8 +156,6 @@ class NxdnEngine(AmbeEngine):
         log.info("NXDN TX header ID %d -> TG %d, RAN %d, polarity %s%s, VCALL %s", self._call.src,
                  self._call.dst, self._ran(), "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "", self._call.to_bytes().hex())
-        if not self._call.src:
-            log.warning("NXDN: no NXDN ID set (NXDN tab); transmitting as ID 0")
 
     def _silence49(self) -> bytes:
         if self._silence is None:
@@ -256,7 +263,7 @@ class NxdnEngine(AmbeEngine):
                         self._rx_call = call
                         self.heard(str(call.src), f"TG {call.dst}")
                         log.info("NXDN (late entry) ID %d -> TG %d, RAN %d", call.src, call.dst, ran)
-                        self._learn(ran, None)
+                        self._learn(ran, call, partial=True)
             d["voice_frames"] += 1
             self._over_frames += 1
             for k in range(4):

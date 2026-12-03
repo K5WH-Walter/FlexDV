@@ -62,10 +62,18 @@ DEFAULTS: dict[str, Any] = {
         "rf": {
             "color_code": 1,
             "timeslot": 2,
-            "talkgroup": 91,
+            "talkgroup": 99,       # 99 = the usual simplex calling group
             "call_type": "group",  # group | private
             "repeater_offset_khz": 0,
+            "offset_hz": 5000, "dial_is_channel": True,
+            "tx_level_db": 0.0,    # deviation trim (0 dB = +-1944 Hz outer symbols)
+            "tx_polarity": "auto",  # auto (match the last station heard) | normal | inverted
+            "learned_inverted": False,
+            "follow_heard": True,  # transmit with the colour code / TG / call type of the last station heard
+            "learned_cc": None, "learned_tg": None, "learned_private": False,
+            "preamble_ms": 200,
         },
+        "mic_gain_db": -25.0,      # mic level into the vocoder (AMBE+2 2450, as Fusion/NXDN)
         "talkgroups": [            # quick-pick list shown on the page
             {"id": 91, "name": "Worldwide"},
             {"id": 93, "name": "North America"},

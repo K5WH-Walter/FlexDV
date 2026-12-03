@@ -24,7 +24,7 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 | Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
 |---|---|---|---|---|---|
 | **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
-| DMR | Phase 2 | Phase 2 | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
+| **DMR** | ✅ simplex | ✅ simplex | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
 | **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
 | **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
 | **NXDN 4800** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
@@ -157,9 +157,12 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   scramble tables from MMDVM, verified bit-exact against MMDVM's own encoder),
   `modes/gmsk.py` (GMSK BT 0.35 modem and sync-tracking receiver with late entry),
   `modes/dstar.py` (engine). Network transmit is next.
-- **DMR**: TDMA bursts on the chosen timeslot and color code, voice LC header with
-  BPTC(196,96) and RS(12,9), embedded LC, and EMB QR(16,7). The same frame builder
-  covers Brandmeister network TX.
+- **DMR**: done for RF simplex / direct mode (v0.7.0). `modes/dmrlib.py` (slot type Golay(20,8),
+  full LC with BPTC(196,96) and RS(12,9), EMB QR(16,7), embedded LC; byte-for-byte against
+  compiled MMDVMHost), `modes/dmr.py` (MS-sourced bursts with MMDVM's DMO fill on transmit;
+  sync search plus a 60 ms burst flywheel on receive, late entry from the embedded LC).
+  Repeaters and duplex hotspots (BS-sourced, slot timing from the CACH) and Brandmeister
+  network transmit are next.
 - **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
   byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
   VW (full-rate) mode and network transmit are next.

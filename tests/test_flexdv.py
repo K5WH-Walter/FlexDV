@@ -1395,3 +1395,233 @@ def test_nxdn_answers_on_the_ran_and_group_it_heard(cfg):
     reply = _nxdn_air(cfg, 40)
     back, _ = _nxdn_rx(cfg2, reply)
     assert back.diag["last_ran"] == 1 and back.status.last_heard_dest == "TG 65000"
+
+
+# ---------------- NXDN: no transmit as ID 0, talkgroup learned on late entry ----------------
+def test_nxdn_refuses_to_transmit_as_id_0(cfg):
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    from flexdv.modes.nxdn import NxdnEngine
+    tx = NxdnEngine(ctx)
+    tx.start_tx()
+    import numpy as np
+    for _ in range(8):
+        tx.encode_voice(np.zeros(160, np.float32))
+    tx.end_tx()
+    assert len(tx.modulator) == 0 and "NXDN ID" in tx.status.detail
+
+
+def test_nxdn_late_entry_learns_the_talkgroup(cfg):
+    import copy, tempfile, pathlib
+    from flexdv.config import Config
+    cfg2 = Config(pathlib.Path(tempfile.mkdtemp()) / "c.json")
+    cfg2.update({"nxdn": {"rf": {"nxdn_id": 2001, "ran": 7, "talkgroup": 100, "follow_heard": False}}})
+    bb = _nxdn_air(cfg2, 160)
+    rx, _ = _nxdn_rx(cfg, bb, skip=50000)                     # joined mid-call: no header
+    assert rx.diag["late_entry"] == 1
+    assert cfg.get("nxdn", "rf", "learned_ran") == 7 and cfg.get("nxdn", "rf", "learned_tg") == 100
+
+
+# ---------------- DMR simplex RF ----------------
+# MMDVMHost (DMRFullLC, DMRSlotType, DMREMB, DMREmbeddedData, Sync) compiled for these:
+# CC 1, ID 3106001 -> TG 99, header, terminator, then voice A..F with AMBE bytes
+# (burst*37 + i*11 + 5) & 255
+DMR_MMDVM_REF = """
+022805ee0a603cf05d805060c46d5d7f77fd757e301c0280252036405b816383af
+0247053a0ad03c885df050c0c4ad5d7f77fd7579650801b822403a0053817a839c
+05101b26313c47525d68737e8997f7d5dd57dfd49faab5c0cbd6e1ecf7020d1823
+2a35404b56616c77828d98a3aeb130c050606919c4cfdae5f0fb06111c27323d48
+4f5a65707b86919ca7b2bdc8d3d17090f050074ee9f4ff0a15202b36414c57626d
+747f8a95a0abb6c1ccd7e2edf801709172b0f7430e19242f3a45505b66717c8792
+99a4afbac5d0dbe6f1fc07121d215173a2835078333e49545f6a75808b96a1acb7
+bec9d4dfeaf5000b16212c374241100000000e2d58636e79848f9aa5b0bbc6d1dc
+""".split()
+
+
+def test_dmr_bursts_match_mmdvmhost():
+    from flexdv.modes import dmrlib as D
+    lc = D.LC(src=3106001, dst=99)
+    got = [D.data_burst(lc, 1, D.DT_VOICE_LC_HEADER).hex(), D.data_burst(lc, 1, D.DT_TERMINATOR_WITH_LC).hex()]
+    frags = D.embedded_lc_encode(lc)
+    for n in range(6):
+        a = bytes((n * 37 + i * 11 + 5) & 255 for i in range(27))
+        got.append(D.voice_burst([a[0:9], a[9:18], a[18:27]], n, 1, frags).hex())
+    assert got == DMR_MMDVM_REF
+
+
+def test_dmr_decoders_correct_errors():
+    import random
+    import numpy as np
+    from flexdv.modes import dmrlib as D
+    rng = random.Random(5)
+    for _ in range(30):
+        cc = rng.randrange(16)
+        lc = D.LC(src=rng.randrange(1, 1 << 24), dst=rng.randrange(1, 1 << 24), flco=rng.choice([0, 3]))
+        b = D.bits_msb(D.data_burst(lc, cc, 1)).copy()
+        for i in rng.sample(range(264), 3):
+            b[i] ^= 1
+        assert D.slot_type_decode(b)[:2] == (cc, 1) and D.full_lc_decode(b, 1)[0] == lc
+        frags = [f.copy() for f in D.embedded_lc_encode(lc)]
+        frags[rng.randrange(4)][rng.randrange(32)] ^= 1
+        assert D.embedded_lc_decode(frags) == lc
+        v = D.bits_msb(D.voice_burst([bytes(9)] * 3, 2, cc, frags)).copy()
+        v[D.EMB_POS[rng.randrange(16)]] ^= 1
+        assert D.emb_decode(v)[0] == cc and D.emb_decode(v)[2] == 3
+
+
+class _FakeDmrDev:
+    profile = "DMR"
+
+    def __init__(self):
+        self.n = 0
+        self.decoded = []
+
+    @staticmethod
+    def frame(n):
+        return bytes([(n * 7 + i * 13) & 0xFF for i in range(8)]) + bytes([n & 0xFF])
+
+    def set_profile(self, p):
+        self.profile = p
+
+    def encode(self, pcm):
+        self.n += 1
+        return self.frame(self.n)
+
+    def decode(self, a):
+        import numpy as np
+        self.decoded.append(bytes(a))
+        return np.zeros(160, np.float32)
+
+
+class _FakeDmrAmbe:
+    def __init__(self):
+        self.dev = _FakeDmrDev()
+        self.where = "fake"
+
+    def locate(self):
+        return self.dev
+
+    def reset(self):
+        pass
+
+
+def _dmr_air(cfg, n):
+    import numpy as np
+    from flexdv.modes.dmr import DmrEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeDmrAmbe()
+    tx = DmrEngine(ctx)
+    tx.start_tx()
+    parts = []
+    for _ in range(n):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    return np.concatenate(parts)
+
+
+def _dmr_rx(cfg, bb, skip=0, invert=False, noise=0.04, gate=True):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dmr import DmrEngine
+    x = np.interp(np.arange(len(bb)) - 0.3, np.arange(len(bb)), bb) * (-1 if invert else 1)
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=1296.0, amp=0.5)
+    y = np.real(fm.modulate_iq(x)).astype(np.float32)
+    if gate:      # a DMO radio keys only for its own 27.5 ms burst in each 60 ms
+        k = int(float(cfg.get("dmr", "rf", "preamble_ms", default=200)) * 1.2) * 20 + 710
+        while k < len(y):
+            y[k:k + 720] = 0
+            k += 1440
+    y = np.concatenate([np.zeros(3000, np.float32), y, np.zeros(8000, np.float32)])
+    y = (y + noise * np.random.default_rng(2).standard_normal(len(y))).astype(np.float32)[skip:]
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeDmrAmbe()
+    rx = DmrEngine(ctx)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    return rx, ctx.ambe.dev.decoded
+
+
+def test_dmr_rf_loopback(cfg):
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"talkgroup": 99, "color_code": 1}}})
+    bb = _dmr_air(cfg, 120)
+    for gate in (False, True):
+        rx, got = _dmr_rx(cfg, bb, gate=gate)
+        assert got == [_FakeDmrDev.frame(i) for i in range(1, 121)]
+        assert rx.diag["headers_ok"] >= 1 and rx.diag["terminators"] >= 1 and rx.diag["emb_lc_ok"] >= 5
+        assert rx.status.last_heard == "3106001" and rx.status.last_heard_dest == "TG 99"
+        assert rx.status.state == "idle"
+
+
+def test_dmr_inverted_and_late_entry(cfg):
+    cfg.update({"station": {"dmr_id": 3106002}})
+    bb = _dmr_air(cfg, 150)
+    rx, got = _dmr_rx(cfg, bb, invert=True)
+    assert len(got) == 150 and rx.diag["rx_polarity"] == "inverted" and rx.tx_inverted()
+    rx, got = _dmr_rx(cfg, bb, skip=3000 + 240 * 20 + 1440 * 12 + 300, invert=True)
+    assert rx.diag["late_entry"] == 1 and rx.diag["headers_ok"] == 0 and len(got) > 60
+    assert rx.status.last_heard == "3106002"                    # from the embedded LC
+
+
+def test_dmr_noise_gives_no_bursts(cfg):
+    import numpy as np
+    from flexdv.modes.dmr import DmrEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeDmrAmbe()
+    rx = DmrEngine(ctx)
+    y = (0.3 * np.random.default_rng(9).standard_normal(24000 * 30)).astype(np.float32)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    assert rx.diag["voice_bursts"] == 0 and rx.diag["headers_ok"] == 0
+
+
+def test_dmr_refuses_to_transmit_without_an_id(cfg):
+    import numpy as np
+    from flexdv.modes.dmr import DmrEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeDmrAmbe()
+    tx = DmrEngine(ctx)
+    tx.start_tx()
+    for _ in range(6):
+        tx.encode_voice(np.zeros(160, np.float32))
+    tx.end_tx()
+    assert len(tx.modulator) == 0 and "DMR ID" in tx.status.detail
+
+
+def test_dmr_answers_on_the_colour_code_and_group_it_heard(cfg):
+    import tempfile, pathlib
+    from flexdv.config import Config
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"talkgroup": 99, "color_code": 1}}})
+    cfg2 = Config(pathlib.Path(tempfile.mkdtemp()) / "c.json")
+    cfg2.update({"station": {"dmr_id": 3100002}, "dmr": {"rf": {"talkgroup": 3148, "color_code": 7,
+                                                                 "follow_heard": False}}})
+    rx, _ = _dmr_rx(cfg, _dmr_air(cfg2, 30))                  # the other radio: CC 7, TG 3148
+    assert cfg.get("dmr", "rf", "learned_cc") == 7 and cfg.get("dmr", "rf", "learned_tg") == 3148
+    back, _ = _dmr_rx(cfg2, _dmr_air(cfg, 30))                # FlexDV answers on CC 7 / TG 3148
+    assert back.diag["last_cc"] == 7 and back.status.last_heard == "3106001"
+    assert back.status.last_heard_dest == "TG 3148"
+    cfg.update({"dmr": {"rf": {"follow_heard": False}}})
+    back, _ = _dmr_rx(cfg2, _dmr_air(cfg, 30))
+    assert back.diag["last_cc"] == 1 and back.status.last_heard_dest == "TG 99"
+
+
+def test_waveform_dmr_mode_select_sets_up_slice(cfg):
+    from flexdv.modes.dmr import DmrEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.510000 "
+                     "agc_mode=med agc_threshold=65 in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert any("mode=DMR" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands

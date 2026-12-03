@@ -3,6 +3,7 @@
 What works today
   * vocoder plumbing: mic -> DV3000 encode, network AMBE -> DV3000 decode -> speaker
   * DMR network receive (Brandmeister DMRD bursts)
+  * DMR simplex RF transmit and receive (dmr.py: 4FSK over software FM)
   * D-Star network receive (DExtra / XLX DSVT voice)
   * D-Star RF transmit and receive (dstar.py: GMSK over software FM)
   * Fusion DN RF transmit and receive (ysf.py: C4FM over software FM)
@@ -16,22 +17,7 @@ Roadmap (README "Phase 2"): the RF air interfaces -
 """
 from __future__ import annotations
 
-import logging
-
-from .ambe_base import AmbeEngine
-
-log = logging.getLogger("flexdv.ambe")
-
-
-class DmrEngine(AmbeEngine):
-    short, name, config_key, profile = "DMR", "DMR", "dmr", "DMR"
-    symbol_rate = 4800
-    rx_filter, tx_filter = (-5000, 5000), (0, 5000)
-
-    def implemented(self):
-        return {"rf_tx": False, "rf_rx": False, "net_tx": False, "net_rx": True}
-
-
+from .dmr import DmrEngine  # noqa: E402
 from .dstar import DstarEngine  # noqa: E402
 from .ysf import YsfEngine  # noqa: E402
 from .nxdn import NxdnEngine  # noqa: E402
