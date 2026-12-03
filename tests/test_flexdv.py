@@ -1247,3 +1247,125 @@ def test_ambe_mode_finds_the_stick_again_after_a_reset(cfg):
             break
         _t.sleep(0.02)
     assert eng._dev() is dev                              # ...but the stick is back
+
+
+# ---------------- NXDN ----------------
+# MMDVMHost NXDNLICH/NXDNSACCH/NXDNFACCH1/NXDNAudio compiled, frames before scrambling
+NXDN_REF_HEADER = "00000d5576b4a1424000202b402647211040042031098064743308422343402647211040042031098064743308422343"   # LICH RDCH/NS/FACCH, SACCH RAN 1 idle, 2x FACCH1
+NXDN_REF_VOICE = "00000ddf5c720377200bec4b0320390e37c13fbda963516733344f9304fd0320390e37c13fbda963516733344f9304fd"    # LICH RDCH/SS/none, SACCH RAN 1 struct 3, 4 VCH
+NXDN_REF_AMBE = "052a4f7499be80082d52779cc1e6"     # the two 49-bit frames used (bits 0-48, 49-97)
+
+
+def test_nxdn_framing_matches_mmdvmhost():
+    import numpy as np
+    from flexdv.modes import nxdnlib as N
+    l3 = bytes((0x01, 0x00, 0x00, 0x04, 0xD2, 0xFD, 0xE8, 0, 0, 0))
+    bits = np.zeros(384, np.uint8)
+    N.lich_encode(bits, N.lich_byte(2, 0, 0))
+    N.sacch_encode(bits, 1, 0, N.SACCH_IDLE)
+    N.facch1_encode(bits, 96, l3)
+    N.facch1_encode(bits, 240, l3)
+    assert N.bytes_msb(bits).hex() == NXDN_REF_HEADER
+    bits = np.zeros(384, np.uint8)
+    N.lich_encode(bits, N.lich_byte(2, 2, 3))
+    N.sacch_encode(bits, 1, 3, bytes((0x12, 0x34, 0x40)))
+    ab = N.bits_msb(bytes.fromhex(NXDN_REF_AMBE))
+    for k, u in enumerate((ab[0:49], ab[49:98], ab[0:49], ab[49:98])):
+        bits[96 + 72 * k:96 + 72 * (k + 1)] = N.vch_encode(u)
+    assert N.bytes_msb(bits).hex() == NXDN_REF_VOICE
+    # decoders, with a couple of channel errors in each part
+    soft = N.bits_msb(bytes.fromhex(NXDN_REF_HEADER)).astype(np.float32) * 2 - 1
+    soft[[40, 110, 260]] *= -1
+    assert N.lich_decode(soft) is not None
+    assert N.sacch_decode(soft)[0] == (0, 1, bytes((0x10, 0, 0)))
+    assert N.facch1_decode(soft, 96)[0] == l3
+    soft = N.bits_msb(bytes.fromhex(NXDN_REF_VOICE)).astype(np.float32) * 2 - 1
+    soft[[100, 130]] *= -1                               # Golay corrects these
+    u, fixes = N.vch_decode(soft[96:168])
+    assert np.array_equal(u, ab[0:49]) and fixes == 2
+
+
+def _nxdn_air(cfg, n):
+    import numpy as np
+    from flexdv.modes.nxdn import NxdnEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    tx = NxdnEngine(ctx)
+    tx.start_tx()
+    parts = []
+    for _ in range(n):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    return np.concatenate(parts)
+
+
+def _nxdn_rx(cfg, bb, skip=0, invert=False, noise=0.04):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.nxdn import NxdnEngine
+    x = np.interp(np.arange(len(bb)) - 0.3, np.arange(len(bb)), bb) * (-1 if invert else 1)
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=700.0, amp=0.5)
+    y = np.concatenate([np.zeros(3000, np.float32), np.real(fm.modulate_iq(x)).astype(np.float32),
+                        np.zeros(8000, np.float32)])
+    y = (y + noise * np.random.default_rng(2).standard_normal(len(y))).astype(np.float32)[skip:]
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    rx = NxdnEngine(ctx)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    return rx, ctx.ambe.dev.decoded
+
+
+def test_nxdn_rf_loopback(cfg):
+    cfg.update({"nxdn": {"rf": {"nxdn_id": 1234, "talkgroup": 65000, "ran": 1}}})
+    bb = _nxdn_air(cfg, 100)
+    rx, got = _nxdn_rx(cfg, bb)
+    assert got == [_FakeYsfDev.frame(i) for i in range(1, 101)]
+    assert rx.diag["headers_ok"] == 1 and rx.diag["last_ran"] == 1
+    assert rx.status.last_heard == "1234" and rx.status.last_heard_dest == "TG 65000"
+    assert rx.status.state == "idle"                                   # TX_REL seen
+
+
+def test_nxdn_inverted_and_late_entry(cfg):
+    cfg.update({"nxdn": {"rf": {"nxdn_id": 4321}}})
+    bb = _nxdn_air(cfg, 160)
+    rx, got = _nxdn_rx(cfg, bb, invert=True)
+    assert len(got) == 160 and rx.diag["rx_polarity"] == "inverted" and rx.tx_inverted()
+    rx, got = _nxdn_rx(cfg, bb, skip=50000)
+    assert rx.diag["late_entry"] == 1 and len(got) > 40 and rx.status.last_heard == "4321"
+
+
+def test_nxdn_noise_gives_no_frames(cfg):
+    import numpy as np
+    from flexdv.modes.nxdn import NxdnEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    rx = NxdnEngine(ctx)
+    y = (0.3 * np.random.default_rng(9).standard_normal(24000 * 30)).astype(np.float32)
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    assert rx.diag["voice_frames"] == 0 and rx.diag["headers_ok"] == 0
+
+
+def test_waveform_nxdn_mode_select_sets_up_slice(cfg):
+    from flexdv.modes.nxdn import NxdnEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeYsfAmbe()
+        wf = Waveform(ctx, [NxdnEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=NXDN tx=1 client_handle=0x1A2B3C4D RF_frequency=145.590000 "
+                     "agc_mode=med agc_threshold=65 in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert any("mode=NXDN" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
+    assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands

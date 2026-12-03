@@ -126,7 +126,14 @@ DEFAULTS: dict[str, Any] = {
     },
     "nxdn": {
         "operation": "rf",
-        "rf": {"ran": 1, "talkgroup": 65000, "repeater_offset_khz": 0},
+        "rf": {"ran": 1, "talkgroup": 65000, "repeater_offset_khz": 0,
+               "nxdn_id": 0,            # your 16-bit NXDN ID (radioid.net)
+               "offset_hz": 5000, "dial_is_channel": True,
+               "tx_level_db": 0.0,      # deviation trim (0 dB = +-1050 Hz outer symbols)
+               "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
+               "learned_inverted": False,
+               "preamble_ms": 200},
+        "mic_gain_db": -25.0,           # mic level into the vocoder (same AMBE+2 rate as Fusion)
         "reflectors": [
             {"name": "TG 65000 World", "tg": 65000, "host": "", "port": 41400},
         ],

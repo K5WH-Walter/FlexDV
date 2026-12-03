@@ -27,7 +27,7 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 | DMR | Phase 2 | Phase 2 | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
 | **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
 | **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
-| NXDN | Phase 2 | Phase 2 | Phase 2 | link only | AMBE+2 on DVSI stick |
+| **NXDN 4800** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
 
 These parts are built and covered by tests:
 - the radio side: waveform registration, slice and PTT tracking, and VITA-49 audio
@@ -163,7 +163,9 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
 - **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
   byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
   VW (full-rate) mode and network transmit are next.
-- **NXDN**: 4800 bps / 6.25 kHz, LICH, SACCH and the voice framing.
+- **NXDN**: done for RF 4800 / 6.25 kHz (v0.6.0). `modes/nxdnlib.py` (LICH, SACCH, FACCH1,
+  VCH with Golay + PRNG, scrambler; checked byte-for-byte against compiled MMDVMHost),
+  `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network transmit is next.
 - **D-STAR REF (DPlus) and DCS** network protocols.
 
 The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
