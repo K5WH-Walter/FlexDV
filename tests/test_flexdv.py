@@ -1144,3 +1144,28 @@ def test_waveform_ysf_mode_select_sets_up_slice(cfg):
     assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
     assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands
     assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands
+
+
+class _RateStick(_LateStick):
+    """Answers like a DV3000 whose rate index 33 is 72-bit (with FEC) and 34 is 49-bit."""
+
+    def __init__(self):
+        super().__init__()
+        self.bits = 72
+
+    def _reply(self, data):
+        if data[3] == dv3000.TYPE_CTRL and data[4] == dv3000.F_RATET:
+            self.bits = {33: 72, 34: 49}.get(data[5], 0)
+        if data[3] == dv3000.TYPE_SPEECH:
+            return dv3000.channel_packet(self.bits, bytes((self.bits + 7) // 8))
+        return super()._reply(data)
+
+
+def test_ysf_rate_is_checked_on_the_stick():
+    """v0.5.0 assumed index 33 = 49 bits; no Fusion audio either way on the ThumbDV."""
+    stick = _RateStick()
+    dev = dv3000.DV3000(stick)
+    assert dev.open()
+    dev.set_profile("YSF")
+    assert dev.profile == "YSF" and "34" in dev.rate_note
+    assert len(dev.encode(np.zeros(160))) == 7                  # 49 bits -> 7 bytes

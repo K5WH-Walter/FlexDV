@@ -97,16 +97,26 @@ class YsfEngine(AmbeEngine):
                                 invert=self.tx_inverted())
         self._tx_ambe, self._fn = [], 0
         pre = max(24, int(float(self._rf("preamble_ms", 200)) * 1.2))        # bytes of 0x77, 1200/s
-        hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload("ALL", me))
+        hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload(self._dest(), me))
         self.modulator.write(self.mod(Y.bytes_to_symbols(b"\x77" * pre + hdr)))
-        self.status.detail = f"TX {me} -> ALL (DG-ID {self._rf('dg_id_tx', 0)})"
-        log.info("Fusion TX header %s -> ALL, DG-ID %s, polarity %s", me, self._rf("dg_id_tx", 0),
+        self.status.detail = f"TX {me} (DG-ID {self._rf('dg_id_tx', 0)})"
+        log.info("Fusion TX header %s -> %s, DG-ID %s, polarity %s", me, self._dest(), self._rf("dg_id_tx", 0),
                  "inverted" if self.tx_inverted() else "normal")
 
+    def _rid(self) -> str:
+        return (str(self._rf("radio_id", "FLXDV")).upper() + "     ")[:5]
+
+    def _dest(self) -> str:
+        """What Yaesu radios put in the destination field: ***** plus their radio ID
+        (seen from K5WH's radio as *****H5LBU; YSF2DMR does the same)."""
+        return "*****" + self._rid()
+
+    # DT1 as a Yaesu radio sends it in frame 6 (YSF2DMR's default, taken from a real radio)
+    DT1 = bytes((1, 34, 97, 95, 43, 3, 17, 0, 0, 0))
+
     def _dch_for(self, fn: int) -> bytes:
-        rid = (str(self._rf("radio_id", "FLXDV")) + "     ")[:5]
-        return {0: Y.callsign("ALL"), 1: Y.callsign(self.ctx.callsign),
-                5: ("     " + rid).encode("ascii", "replace")}.get(fn, Y.callsign(""))
+        return {0: Y.callsign(self._dest()), 1: Y.callsign(self.ctx.callsign),
+                5: ("     " + self._rid()).encode("ascii", "replace"), 6: self.DT1}.get(fn, Y.callsign(""))
 
     def _silence49(self) -> bytes:
         if self._silence is None:
@@ -138,7 +148,7 @@ class YsfEngine(AmbeEngine):
         if self._tx_ambe:
             self._tx_ambe += [self._silence49()] * (5 - len(self._tx_ambe))
             self._send_vd2()
-        term = Y.frame(self._fich(Y.FI_TERM), Y.header_payload("ALL", self.ctx.callsign))
+        term = Y.frame(self._fich(Y.FI_TERM), Y.header_payload(self._dest(), self.ctx.callsign))
         self.modulator.write(self.mod(Y.bytes_to_symbols(term)))
         self.modulator.write(self.mod.flush())
 
@@ -190,8 +200,11 @@ class YsfEngine(AmbeEngine):
                 self._queue_decode(a)
         elif fich.fi == Y.FI_TERM:
             t = self._dec_times
-            log.info("Fusion over ended from %s: %d frames%s", self._rx_src or "?", self._over_frames,
-                     f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms" if t else "")
+            dev = self._dev()
+            log.info("Fusion over ended from %s: %d frames%s, AMBE %s, stick replies missing %d",
+                     self._rx_src or "?", self._over_frames,
+                     f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms" if t else "",
+                     (getattr(dev, "rate_note", "") or "rate ?") if dev else "no stick", d["ambe_missing"])
             self.status.state = "idle"
             self._over_frames, self._dec_times = 0, []
             self.new_over()
@@ -201,8 +214,10 @@ class YsfEngine(AmbeEngine):
         self._rx_src = src
         self._over_frames = 0
         self.new_over()
+        if dest.startswith("*****") or not dest:
+            dest = f"DG-ID {dgid}"                 # Yaesu radios send ***** + their radio ID here
         if src:
-            self.heard(src, dest or f"DG-ID {dgid}")
+            self.heard(src, dest)
             log.info("Fusion header: %s -> %s, DG-ID %d", src, dest, dgid)
 
     # ---- AMBE decoding on its own thread (as D-STAR) ------------------------------------

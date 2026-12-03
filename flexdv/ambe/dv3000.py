@@ -34,9 +34,11 @@ PROFILES = {
     "DSTR": {"ratep": bytes.fromhex("0130 0763 4000 0000 0000 0048"), "bits": 72},
     # DMR: AMBE+2 2450 voice + 1150 FEC = 3600 bps, 72 bits
     "DMR": {"ratep": bytes.fromhex("0431 0754 2400 0000 0000 6F48"), "bits": 72},
-    # Fusion DN / NXDN: AMBE+2 2450 without DVSI FEC (the mode applies its own) = 49 bits
-    "YSF": {"ratet": 33, "bits": 49},
-    "NXDN": {"ratet": 33, "bits": 49},
+    # Fusion DN / NXDN: AMBE+2 2450 without DVSI FEC (the mode applies its own) = 49 bits.
+    # v0.5.0 used rate index 33, which on K5WH's ThumbDV gave no Fusion audio either
+    # way; each candidate is now checked by encoding a test frame (see set_profile).
+    "YSF": {"ratet_try": [34, 33], "ratep_try": [bytes.fromhex("0558 086B 1030 0000 0000 0190")], "bits": 49},
+    "NXDN": {"ratet_try": [34, 33], "ratep_try": [bytes.fromhex("0558 086B 1030 0000 0000 0190")], "bits": 49},
 }
 
 SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/serial/by-id/*")
@@ -259,6 +261,7 @@ class DV3000:
         self.version = ""
         self.fails = 0
         self.stale = 0
+        self.rate_note = ""
 
     def _xfer(self, data: bytes, timeout: float = 0.5, want: int | None = None) -> bytes | None:
         """One request, one reply.  A reply that arrived after an earlier request
@@ -310,18 +313,46 @@ class DV3000:
         log.info("AMBE vocoder ready on %s: %s %s", self.t, self.product, self.version)
         return True
 
+    def _probe_bits(self) -> int:
+        """Encode 20 ms of silence and report how many channel bits came back."""
+        r = self._xfer(speech_packet(np.zeros(160, dtype=np.float32)), 0.2, TYPE_CHAN)
+        return r[5] if r and len(r) > 5 else 0
+
     def set_profile(self, mode: str) -> None:
         if mode == self.profile:
             return
+        failed = getattr(self, "_rate_failed", None)
+        if failed and failed[0] == mode and time.monotonic() - failed[1] < 30:
+            return                                  # don't re-probe on every frame
         prof = PROFILES[mode]
+        how = ""
         with self.lock:
-            if "ratep" in prof:
-                self._ctrl(bytes([F_RATEP]) + prof["ratep"])
+            if "ratep" in prof or "ratet" in prof:
+                if "ratep" in prof:
+                    self._ctrl(bytes([F_RATEP]) + prof["ratep"])
+                else:
+                    self._ctrl(bytes([F_RATET, prof["ratet"]]))
+                self._ctrl(bytes([F_INIT, 0x07]))      # init encoder + decoder
             else:
-                self._ctrl(bytes([F_RATET, prof["ratet"]]))
-            self._ctrl(bytes([F_INIT, 0x07]))      # init encoder + decoder
+                # try each candidate until the stick really produces the frame size we need
+                tries = [("rate index %d" % t, bytes([F_RATET, t])) for t in prof.get("ratet_try", [])]
+                tries += [("rate words %s" % w.hex(" ", 2), bytes([F_RATEP]) + w) for w in prof.get("ratep_try", [])]
+                got = []
+                for label, cmd in tries:
+                    self._ctrl(cmd)
+                    self._ctrl(bytes([F_INIT, 0x07]))
+                    n = self._probe_bits()
+                    got.append(f"{label}: {n} bits")
+                    if n == prof["bits"]:
+                        how = label
+                        break
+                else:
+                    log.error("AMBE: no rate gave %d-bit frames for %s (%s)", prof["bits"], mode, "; ".join(got))
+                    self._rate_failed = (mode, time.monotonic())
+                    return
         self.profile = mode
-        log.info("AMBE rate set for %s", mode)
+        self.rate_note = how
+        log.info("AMBE rate set for %s%s", mode, f" ({how}, {prof['bits']}-bit frames)" if how else "")
 
     @property
     def bits(self) -> int:
