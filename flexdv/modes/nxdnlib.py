@@ -140,15 +140,22 @@ class VCall:
     dst: int
     group: bool = True
     msg: int = MSG_VCALL
+    # option bytes as a real radio sends them (byte 1 CC option, byte 2 call type +
+    # voice option, bytes 7-9 cipher/key); None = DroidStar's defaults
+    template: bytes | None = None
 
     def to_bytes(self) -> bytes:
-        return bytes((self.msg & 0x3F, 0x00, 0x20 if self.group else 0x80,
-                      self.src >> 8 & 0xFF, self.src & 0xFF, self.dst >> 8 & 0xFF, self.dst & 0xFF,
-                      0, 0, 0))
+        t = self.template if self.template and len(self.template) >= 10 else None
+        b1 = t[1] if t else 0x00
+        b2 = t[2] if t else (0x20 if self.group else 0x80)
+        tail = bytes(t[7:10]) if t else b"\x00\x00\x00"
+        return bytes((self.msg & 0x3F, b1, b2, self.src >> 8 & 0xFF, self.src & 0xFF,
+                      self.dst >> 8 & 0xFF, self.dst & 0xFF)) + tail
 
     @classmethod
     def from_bytes(cls, b: bytes) -> "VCall":
-        return cls(src=b[3] << 8 | b[4], dst=b[5] << 8 | b[6], group=not (b[2] & 0x80), msg=b[0] & 0x3F)
+        return cls(src=b[3] << 8 | b[4], dst=b[5] << 8 | b[6], group=not (b[2] & 0x80), msg=b[0] & 0x3F,
+                   template=bytes(b[:10]))
 
     def sacch_part(self, k: int) -> bytes:
         """The k-th (0..3) 18-bit piece carried by the SACCH of voice frames."""

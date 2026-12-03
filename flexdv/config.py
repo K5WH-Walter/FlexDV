@@ -132,6 +132,8 @@ DEFAULTS: dict[str, Any] = {
                "tx_level_db": 0.0,      # deviation trim (0 dB = +-1050 Hz outer symbols)
                "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
                "learned_inverted": False,
+               "follow_heard": True,    # transmit with the RAN/TG/call options of the last station heard
+               "learned_ran": None, "learned_tg": None, "learned_vcall": "",
                "preamble_ms": 200},
         "mic_gain_db": -25.0,           # mic level into the vocoder (same AMBE+2 rate as Fusion)
         "reflectors": [

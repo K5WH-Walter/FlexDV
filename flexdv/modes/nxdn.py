@@ -79,17 +79,48 @@ class NxdnEngine(AmbeEngine):
         except (TypeError, ValueError):
             return 0
 
+    def _follow(self) -> bool:
+        """Answer with the RAN, talkgroup and call options of the last NXDN station heard
+        (an AT-890 on another RAN or group ignores us even though it can decode us)."""
+        return bool(self._rf("follow_heard", True)) and self._rf("learned_ran") is not None
+
     def _tg(self) -> int:
         try:
+            if self._follow() and self._rf("learned_tg") is not None:
+                return int(self._rf("learned_tg")) & 0xFFFF
             return int(self._rf("talkgroup", 65000) or 0) & 0xFFFF
         except (TypeError, ValueError):
             return 65000
 
     def _ran(self) -> int:
         try:
+            if self._follow():
+                return int(self._rf("learned_ran")) & 0x3F
             return int(self._rf("ran", 1) or 0) & 0x3F
         except (TypeError, ValueError):
             return 1
+
+    def _template(self) -> bytes | None:
+        if not self._follow():
+            return None
+        try:
+            t = bytes.fromhex(str(self._rf("learned_vcall", "") or ""))
+            return t if len(t) >= 10 else None
+        except ValueError:
+            return None
+
+    def _learn(self, ran: int | None, call: N.VCall | None) -> None:
+        upd = {}
+        if ran is not None and ran != self._rf("learned_ran"):
+            upd["learned_ran"] = ran
+        if call is not None and call.msg == N.MSG_VCALL:
+            if call.dst != self._rf("learned_tg"):
+                upd["learned_tg"] = call.dst
+            if call.template and call.template.hex() != self._rf("learned_vcall"):
+                upd["learned_vcall"] = call.template.hex()
+        if upd:
+            self.ctx.config.update({"nxdn": {"rf": upd}})
+            log.info("NXDN: learned from the station heard: %s", ", ".join(f"{k[8:]} {v}" for k, v in upd.items()))
 
     def tx_inverted(self) -> bool:
         mode = str(self._rf("tx_polarity", "auto")).lower()
@@ -105,7 +136,7 @@ class NxdnEngine(AmbeEngine):
         if self.network_mode:
             self.status.detail = "NXDN network transmit is not available yet"
             return
-        self._call = N.VCall(src=self._my_id(), dst=self._tg())
+        self._call = N.VCall(src=self._my_id(), dst=self._tg(), template=self._template())
         self.mod = FskModulator(TX_TAPS, SPS, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
                                 invert=self.tx_inverted())
         self._tx_ambe, self._part = [], 0
@@ -113,8 +144,9 @@ class NxdnEngine(AmbeEngine):
         hdr = N.header_frame(self._ran(), self._call)
         self.modulator.write(self.mod(self._symbols(bytes([SYNC_BYTE]) * pre + PREAMBLE + hdr)))
         self.status.detail = f"TX ID {self._call.src} -> TG {self._call.dst} (RAN {self._ran()})"
-        log.info("NXDN TX header ID %d -> TG %d, RAN %d, polarity %s", self._call.src, self._call.dst,
-                 self._ran(), "inverted" if self.tx_inverted() else "normal")
+        log.info("NXDN TX header ID %d -> TG %d, RAN %d, polarity %s%s, VCALL %s", self._call.src,
+                 self._call.dst, self._ran(), "inverted" if self.tx_inverted() else "normal",
+                 " (following the station heard)" if self._follow() else "", self._call.to_bytes().hex())
         if not self._call.src:
             log.warning("NXDN: no NXDN ID set (NXDN tab); transmitting as ID 0")
 
@@ -149,7 +181,7 @@ class NxdnEngine(AmbeEngine):
         if self._tx_ambe:
             self._tx_ambe += [self._silence49()] * (4 - len(self._tx_ambe))
             self._send_voice()
-        rel = N.VCall(src=self._call.src, dst=self._call.dst, msg=N.MSG_TX_REL)
+        rel = N.VCall(src=self._call.src, dst=self._call.dst, msg=N.MSG_TX_REL, template=self._call.template)
         self.modulator.write(self.mod(self._symbols(N.header_frame(self._ran(), rel))))
         self.modulator.write(self.mod.flush())
         self._call = None
@@ -192,10 +224,16 @@ class NxdnEngine(AmbeEngine):
             if msg is None:
                 return
             self._good(pol)
+            sac, _ = N.sacch_decode(soft)
+            ran = sac[1] if sac else None
+            if ran is not None:
+                d["last_ran"] = ran
             if msg.msg == N.MSG_VCALL:
                 d["headers_ok"] += 1
                 if self.status.state != "rx":
+                    log.info("NXDN header frame: RAN %s, LICH %02x, VCALL %s", ran, lich, msg.template.hex())
                     self._start_over(msg)
+                self._learn(ran, msg)
             elif msg.msg == N.MSG_TX_REL:
                 self._end_over()
             return
@@ -218,6 +256,7 @@ class NxdnEngine(AmbeEngine):
                         self._rx_call = call
                         self.heard(str(call.src), f"TG {call.dst}")
                         log.info("NXDN (late entry) ID %d -> TG %d, RAN %d", call.src, call.dst, ran)
+                        self._learn(ran, None)
             d["voice_frames"] += 1
             self._over_frames += 1
             for k in range(4):

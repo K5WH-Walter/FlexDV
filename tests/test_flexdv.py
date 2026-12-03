@@ -1369,3 +1369,29 @@ def test_waveform_nxdn_mode_select_sets_up_slice(cfg):
     assert any("mode=NXDN" in c and "underlying_mode=DIGU" in c for c in radio.commands)
     assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
     assert "slice set 0 agc_mode=slow agc_threshold=0" in radio.commands
+
+
+def test_nxdn_answers_on_the_ran_and_group_it_heard(cfg):
+    """K5WH's AT-890 decoded nothing from the Flex: answer with the RAN, talkgroup and
+    call options of the station heard, not the RAN 1 / TG 65000 defaults."""
+    import numpy as np
+    from flexdv.modes import nxdnlib as N
+    cfg.update({"nxdn": {"rf": {"nxdn_id": 3106, "ran": 1, "talkgroup": 65000}}})
+    other = {"nxdn": {"rf": {"nxdn_id": 2001, "ran": 7, "talkgroup": 100, "follow_heard": False}}}
+    import copy
+    from flexdv.config import Config
+    import tempfile, pathlib
+    cfg2 = Config(pathlib.Path(tempfile.mkdtemp()) / "c.json")
+    cfg2.update(copy.deepcopy(other))
+    bb = _nxdn_air(cfg2, 40)                                  # the AT-890: RAN 7, TG 100
+    rx, _ = _nxdn_rx(cfg, bb)                                 # FlexDV hears it...
+    assert rx.diag["last_ran"] == 7
+    assert cfg.get("nxdn", "rf", "learned_ran") == 7 and cfg.get("nxdn", "rf", "learned_tg") == 100
+    reply = _nxdn_air(cfg, 40)                                # ...and answers
+    back, _ = _nxdn_rx(cfg2, reply)
+    assert back.diag["last_ran"] == 7 and back.status.last_heard == "3106"
+    assert back.status.last_heard_dest == "TG 100"
+    cfg.update({"nxdn": {"rf": {"follow_heard": False}}})     # and the manual values when told to
+    reply = _nxdn_air(cfg, 40)
+    back, _ = _nxdn_rx(cfg2, reply)
+    assert back.diag["last_ran"] == 1 and back.status.last_heard_dest == "TG 65000"

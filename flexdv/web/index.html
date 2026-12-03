@@ -236,6 +236,7 @@
       <div class="grid">
         <label title="Your NXDN ID (16-bit, from radioid.net)">NXDN ID<input data-k="nxdn.rf.nxdn_id" type="number" min="0" max="65519"></label>
         <label>RAN<input data-k="nxdn.rf.ran" type="number" min="0" max="63"></label>
+        <label title="Transmit with the RAN, talkgroup and call options of the last NXDN station heard, so the other radio unmutes. RAN and Talkgroup below are used until a station has been heard.">Follow station heard<select data-k="nxdn.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
         <label>Talkgroup<input data-k="nxdn.rf.talkgroup" type="number"></label>
         <label>Repeater offset (kHz)<input data-k="nxdn.rf.repeater_offset_khz" type="number" step="5"></label>
         <label title="Radios and modems differ on polarity. Auto copies the last NXDN station received (normal until one is heard).">TX polarity<select data-k="nxdn.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
