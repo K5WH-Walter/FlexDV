@@ -64,6 +64,7 @@ class ModeEngine:
         self._decim = Decim3()
         self._interp = Interp3()
         self._mic8k = np.zeros(0, dtype=np.float32)
+        self._mic_stats = [0.0, 0.0, 0]           # peak, sum of squares, samples (this transmission)
         self.transmitting = False
         self._tx_ending = False
         self._running = False
@@ -89,8 +90,32 @@ class ModeEngine:
         self._running = False
         self.on_deactivate()
 
+    def _mic_level(self, frame: np.ndarray) -> np.ndarray:
+        """Per-mode mic gain before the vocoder, then a soft limiter.  The Flex mic
+        stream can run near full scale, which AMBE+2 (Fusion) turns into harsh,
+        over-driven audio; D-STAR's vocoder copes with it."""
+        st = self._mic_stats
+        st[0] = max(st[0], float(np.max(np.abs(frame))) if len(frame) else 0.0)
+        st[1] += float(np.sum(frame.astype(np.float64) ** 2))
+        st[2] += len(frame)
+        try:
+            db = float(self.ctx.config.get(self.config_key, "mic_gain_db", default=self.default_mic_gain_db))
+        except (TypeError, ValueError):
+            db = self.default_mic_gain_db
+        if db:
+            frame = frame * (10 ** (db / 20))
+        lim, top = 0.8, 0.95                        # soft knee up to a ceiling: never hard-clips
+        over = np.abs(frame) > lim
+        if over.any():
+            frame = frame.copy()
+            frame[over] = np.sign(frame[over]) * (lim + (top - lim) * np.tanh((np.abs(frame[over]) - lim) / (top - lim)))
+        return frame
+
+    default_mic_gain_db = 0.0
+
     def start_tx(self) -> None:
         log.info("%s transmit start (%s)", self.short, "network" if self.network_mode else "RF")
+        self._mic_stats = [0.0, 0.0, 0]
         self._mic8k = np.zeros(0, dtype=np.float32)
         self.modulator.clear()
         self.transmitting, self._tx_ending = True, False
@@ -100,6 +125,15 @@ class ModeEngine:
     def end_tx(self) -> None:
         if self._tx_ending:
             return
+        pk, ss, n = self._mic_stats
+        if n:
+            db = lambda v: 20 * np.log10(max(v, 1e-6))
+            try:
+                gain = float(self.ctx.config.get(self.config_key, "mic_gain_db", default=self.default_mic_gain_db))
+            except (TypeError, ValueError):
+                gain = self.default_mic_gain_db
+            log.info("%s mic into the vocoder: peak %.1f dBFS, average %.1f dBFS before the %+.0f dB mic gain "
+                     "(aim for peaks near -6 dBFS after it)", self.short, db(pk), db(np.sqrt(ss / n)), gain)
         self._tx_ending = True
         self._tx_end_time = time.monotonic()
         self.on_tx_end()
@@ -207,6 +241,7 @@ class ModeEngine:
                     self._mic8k = np.concatenate([self._mic8k, self._decim(mic)])
                     while len(self._mic8k) >= VOICE_FRAME:
                         frame, self._mic8k = self._mic8k[:VOICE_FRAME], self._mic8k[VOICE_FRAME:]
+                        frame = self._mic_level(frame)
                         self.encode_voice(frame)
             except queue.Empty:
                 pass

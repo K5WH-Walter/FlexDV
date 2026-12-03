@@ -106,6 +106,7 @@ DEFAULTS: dict[str, Any] = {
             {"name": "DCS006", "module": "B", "host": "", "port": 30051, "protocol": "dcs"},
         ],
         "network": {"reflector": "XRF757", "module": "A"},
+        "mic_gain_db": 0.0,           # mic level into the vocoder
     },
     "ysf": {
         "operation": "rf",
@@ -115,6 +116,7 @@ DEFAULTS: dict[str, Any] = {
                "tx_level_db": 0.0,      # deviation trim (0 dB = +-2.7 kHz outer symbols)
                "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
                "preamble_ms": 200},
+        "mic_gain_db": -10.0,           # mic level into the vocoder (AMBE+2 is easily over-driven)
         "reflectors": [
             {"name": "America Link", "host": "", "port": 42000},
         ],

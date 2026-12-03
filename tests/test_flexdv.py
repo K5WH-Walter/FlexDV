@@ -1181,3 +1181,21 @@ def test_ysf_dvsi_bit_order_is_droidstars():
         u = Y.ambe49_to_bits(Y.bytes_msb(d))
         assert list(np.flatnonzero(u)) == [fusion_bit], (dvsi_bit, np.flatnonzero(u))
         assert Y.bits_to_ambe49(u) == Y.bytes_msb(d)
+
+
+def test_mic_gain_and_limiter_before_the_vocoder(cfg):
+    import numpy as np
+    from flexdv.modes.ysf import YsfEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    eng = YsfEngine(ctx)
+    eng.start_tx()
+    hot = np.full(160, 0.99, dtype=np.float32)               # a mic at full scale
+    out = eng._mic_level(hot)
+    assert abs(out[0] - 0.99 * 10 ** (-10 / 20)) < 1e-3      # Fusion default -10 dB
+    cfg.update({"ysf": {"mic_gain_db": 12}})
+    out = eng._mic_level(hot)
+    assert out.max() < 1.0                                   # soft limit, never hard clip
+    cfg.update({"ysf": {"mic_gain_db": "junk"}})
+    assert eng._mic_level(hot).max() < 1.0                   # bad setting falls back
+    eng.end_tx()

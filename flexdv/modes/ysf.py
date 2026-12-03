@@ -50,6 +50,7 @@ class YsfEngine(AmbeEngine):
     symbol_rate = 4800
     rx_filter = (200, 10000)
     tx_filter = (100, 10000)
+    default_mic_gain_db = -10.0      # K5WH: Fusion TX "far over-driven" at 0 dB
 
     def __init__(self, ctx):
         super().__init__(ctx)
