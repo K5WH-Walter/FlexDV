@@ -120,6 +120,8 @@ class App:
         self.last_capture_out: bytes = b""
         self.last_raw: bytes = b""
         self.role = "waveform"
+        import json
+        self._ambe_cfg = json.dumps(self.config.get("ambe", default={}), sort_keys=True)
         self.log_lines = RING.lines
 
     def _engines(self):
@@ -133,7 +135,16 @@ class App:
         return engines
 
     async def config_saved(self) -> None:
-        self.ctx.ambe.reset()
+        """After Save on the web page.  v0.5.3 closed the AMBE stick on every save
+        (e.g. changing the mic level) and nothing reopened it: no voice either
+        way until a restart.  Only an AMBE settings change touches the stick now,
+        and it is found again straight away."""
+        import json
+        now = json.dumps(self.config.get("ambe", default={}), sort_keys=True)
+        if now != self._ambe_cfg:
+            self._ambe_cfg = now
+            self.ctx.ambe.reset()
+            asyncio.get_running_loop().run_in_executor(None, self.ctx.ambe.locate)
         await self.ctx.net.reconnect()
 
     def rescan_ambe(self) -> None:

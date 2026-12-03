@@ -118,7 +118,7 @@ DEFAULTS: dict[str, Any] = {
                "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
                "learned_inverted": False,  # set by auto: polarity of the last Fusion station heard
                "preamble_ms": 200},
-        "mic_gain_db": -16.0,           # mic level into the vocoder (AMBE+2 is easily over-driven)
+        "mic_gain_db": -25.0,           # mic level into the vocoder (K5WH: -25 dB best on air)
         "reflectors": [
             {"name": "America Link", "host": "", "port": 42000},
         ],

@@ -39,6 +39,15 @@ class AmbeEngine(ModeEngine):
 
     def _dev(self):
         d = self.ctx.ambe.dev if self.ctx.ambe else None
+        if d is None and self.ctx.ambe and self._running:
+            # the stick was closed (settings change, USB hiccup): look again in the
+            # background, at most every 5 s, instead of staying silent until restart
+            import time
+            now = time.monotonic()
+            if now - getattr(self, "_relocate_at", 0.0) > 5:
+                self._relocate_at = now
+                self.on_activate()
+            return None
         if d is not None and d.profile != self.profile:
             d.set_profile(self.profile)
         return d

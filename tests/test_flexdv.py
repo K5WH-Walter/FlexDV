@@ -1192,7 +1192,7 @@ def test_mic_gain_and_limiter_before_the_vocoder(cfg):
     eng.start_tx()
     hot = np.full(160, 0.99, dtype=np.float32)               # a mic at full scale
     out = eng._mic_level(hot)
-    assert abs(out[0] - 0.99 * 10 ** (-16 / 20)) < 1e-3      # Fusion default -16 dB
+    assert abs(out[0] - 0.99 * 10 ** (-25 / 20)) < 1e-3      # Fusion default -25 dB
     cfg.update({"ysf": {"mic_gain_db": 12}})
     out = eng._mic_level(hot)
     assert out.max() < 1.0                                   # soft limit, never hard clip
@@ -1213,3 +1213,37 @@ def test_ysf_tx_polarity_survives_idle_time_and_restart(cfg):
     ctx = WaveformContext(cfg)
     ctx.ambe = _FakeYsfAmbe()
     assert YsfEngine(ctx).tx_inverted()                  # and after a restart
+
+
+def test_saving_settings_keeps_the_ambe_stick(cfg):
+    """v0.5.3: every Save (e.g. the mic level) closed the stick; voice stopped until restart."""
+    from flexdv.main import App
+    app = App(cfg)
+    stick = FakeAmbeServer()
+    stick.start()
+    dev = dv3000.connect_network("127.0.0.1", stick.port)
+    app.ctx.ambe.dev = dev
+
+    async def go():
+        assert app.config.update({"ysf": {"mic_gain_db": -22}}) == []
+        await app.config_saved()
+    asyncio.run(go())
+    assert app.ctx.ambe.dev is dev                       # untouched by an unrelated save
+
+
+def test_ambe_mode_finds_the_stick_again_after_a_reset(cfg):
+    import time as _t
+    from flexdv.modes.ysf import YsfEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    eng = YsfEngine(ctx)
+    eng._running = True
+    dev = ctx.ambe.dev
+    ctx.ambe.dev = None                                   # closed behind the engine's back
+    ctx.ambe.locate = lambda: setattr(ctx.ambe, "dev", dev) or dev
+    assert eng._dev() is None                             # this frame is lost...
+    for _ in range(50):
+        if ctx.ambe.dev is dev:
+            break
+        _t.sleep(0.02)
+    assert eng._dev() is dev                              # ...but the stick is back

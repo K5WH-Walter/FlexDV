@@ -50,7 +50,7 @@ class YsfEngine(AmbeEngine):
     symbol_rate = 4800
     rx_filter = (200, 10000)
     tx_filter = (100, 10000)
-    default_mic_gain_db = -16.0      # K5WH: far over-driven at 0 dB, much better at -20 ("a little higher")
+    default_mic_gain_db = -25.0      # K5WH: far over-driven at 0 dB; -25 dB judged best on air
 
     def __init__(self, ctx):
         super().__init__(ctx)
