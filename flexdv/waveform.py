@@ -36,6 +36,9 @@ class SliceState:
     rit_freq: str = "0"
     agc_mode: str = ""
     agc_threshold: str = ""
+    offset_dir: str = ""
+    offset_mhz: str = ""
+    tx_offset: str = ""
 
 
 @dataclass
@@ -109,6 +112,7 @@ class Waveform:
         self._saved_xit: tuple | None = None
         self._saved_rit: tuple | None = None
         self._saved_agc: tuple | None = None
+        self._saved_offset: tuple | None = None
         self.daxiq_note = ""
         self.pans: dict[str, dict] = {}
         self._tx_started = 0.0
@@ -153,6 +157,7 @@ class Waveform:
         await self._restore_xit()
         await self._restore_rit()
         await self._restore_agc()
+        await self._restore_offset()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
         # waveforms in a row (see freedv-integrations FlexTcpTask.cpp);
@@ -277,6 +282,14 @@ class Waveform:
             s.rit_on = kv["rit_on"]
         if "rit_freq" in kv and self._saved_rit is None:
             s.rit_freq = kv["rit_freq"]
+        if "repeater_offset_dir" in kv and self._saved_offset is None:
+            s.offset_dir = kv["repeater_offset_dir"]
+        if "fm_repeater_offset_freq" in kv and self._saved_offset is None:
+            s.offset_mhz = kv["fm_repeater_offset_freq"]
+        if "tx_offset_freq" in kv and kv["tx_offset_freq"] != s.tx_offset:
+            s.tx_offset = kv["tx_offset_freq"]
+            if sid == self.active_slice and self._saved_offset is not None:
+                log.info("slice %d transmit offset now %s MHz (radio's report)", sid, s.tx_offset)
         if "agc_mode" in kv and self._saved_agc is None:
             s.agc_mode = kv["agc_mode"]
         if "agc_threshold" in kv and self._saved_agc is None:
@@ -315,6 +328,7 @@ class Waveform:
             asyncio.ensure_future(self._restore_xit())
             asyncio.ensure_future(self._restore_rit())
             asyncio.ensure_future(self._restore_agc())
+            asyncio.ensure_future(self._restore_offset())
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
@@ -341,6 +355,7 @@ class Waveform:
         if not eng.wants_daxiq() or self._daxiq_disabled:
             await self._set_rit(sid, eng)       # waveform-stream receive needs the same offset
         await self._set_agc(sid)
+        await self.set_repeater_offset(sid, eng)
         if self.active_mode == eng.short:
             self._daxiq_check()
 
@@ -391,6 +406,37 @@ class Waveform:
                         "to stop background swish in pauses", mode, thr, code, msg)
         else:
             log.info("AGC on slice %d set to %s, threshold %d", sid, mode, thr)
+
+    async def set_repeater_offset(self, sid: int | None = None, eng=None) -> None:
+        """Repeater use: SmartSDR's own repeater offset (as in FM mode).  Whether the radio
+        applies it to a waveform slice is reported back in tx_offset_freq (logged)."""
+        if sid is None:
+            sid = self.active_slice
+            eng = self.engines.get(self.active_mode) if self.active_mode else None
+        if sid is None or eng is None:
+            return
+        khz = float(eng.repeater_offset_khz())
+        s = self.slices.get(sid)
+        if not khz:
+            await self._restore_offset()
+            return
+        if self._saved_offset is None and s is not None:
+            self._saved_offset = (sid, s.offset_dir or "simplex", s.offset_mhz or "0")
+        d = "up" if khz > 0 else "down"
+        code, msg = await self.api.command(f"slice set {sid} repeater_offset_dir={d} fm_repeater_offset_freq={abs(khz) / 1000:.6f}")
+        if code:
+            log.warning("repeater offset %+.1f kHz refused (%08x %s): set a split in SmartSDR for repeater use",
+                        khz, code, msg)
+        else:
+            log.info("repeater offset %+.1f kHz set on slice %d; check the transmit frequency on the first "
+                     "transmission (SmartSDR may apply offsets only in FM modes)", khz, sid)
+
+    async def _restore_offset(self) -> None:
+        if self._saved_offset is not None:
+            sid, d, mhz = self._saved_offset
+            self._saved_offset = None
+            await self.api.command(f"slice set {sid} repeater_offset_dir={d.lower()} fm_repeater_offset_freq={mhz}")
+            log.info("repeater offset on slice %d restored (%s %s MHz)", sid, d, mhz)
 
     async def _restore_agc(self) -> None:
         if self._saved_agc is not None:

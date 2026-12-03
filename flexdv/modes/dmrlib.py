@@ -378,3 +378,73 @@ def voice_burst(ambe3: list[bytes], n: int, cc: int = 0, frags: list[np.ndarray]
 def voice_ambe(burst_bits) -> list[bytes]:
     a = bytes_msb(np.asarray(burst_bits)[VOICE_POS])
     return [a[0:9], a[9:18], a[18:27]]
+
+
+# ---- repeater (BS) downlink: CACH, and the wake-up CSBK ------------------------------------
+CACH_SYMS = 12
+TACT_POS = np.array([0, 4, 8, 12, 14, 18, 22])          # AT TC LS1 LS0 H0 H1 H2 (MMDVM DMRTX createCACH)
+_TACT_BOOK = []
+for _v in range(16):
+    _at, _tc, _ls1, _ls0 = (_v >> 3) & 1, (_v >> 2) & 1, (_v >> 1) & 1, _v & 1
+    _TACT_BOOK.append([_at, _tc, _ls1, _ls0, _at ^ _tc ^ _ls1, _tc ^ _ls1 ^ _ls0, _at ^ _tc ^ _ls0])
+_TACT_BOOK = np.array(_TACT_BOOK, dtype=np.uint8)
+
+
+def cach_bits(tc: int, at: int = 0, lcss: int = 0) -> np.ndarray:
+    """24 CACH bits with an empty short LC (as MMDVM sends when idle)."""
+    b = np.zeros(24, dtype=np.uint8)
+    ls1, ls0 = (lcss >> 1) & 1, lcss & 1
+    b[TACT_POS] = _TACT_BOOK[(at << 3) | (tc << 2) | (ls1 << 1) | ls0]
+    return b
+
+
+def cach_decode(bits24) -> tuple[int, int, int]:
+    """-> (TC: 0 = the burst after it is TS1, 1 = TS2;  AT;  bit errors corrected)"""
+    r = np.asarray(bits24, dtype=np.uint8)[TACT_POS]
+    dist = np.sum(_TACT_BOOK != r[None, :], axis=1)
+    v = int(np.argmin(dist))
+    return (v >> 2) & 1, (v >> 3) & 1, int(dist[v])
+
+
+DT_CSBK = 3
+DT_IDLE = 9
+CSBKO_BS_DWN_ACT = 0x38
+CSBK_MASK = bytes((0xA5, 0xA5))
+
+
+def crc_ccitt162(data: bytes) -> bytes:
+    """MMDVMHost CCRC::addCCITT162: CRC-16 (0x1021, init 0, inverted), high byte first."""
+    crc = 0
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
+            crc &= 0xFFFF
+    crc ^= 0xFFFF
+    return bytes((crc >> 8, crc & 0xFF))
+
+
+def wakeup_burst(src: int, cc: int, bs_id: int = 0) -> bytes:
+    """BS_Dwn_Act CSBK: wakes a sleeping repeater or duplex hotspot (MMDVMHost processWakeup)."""
+    d = bytes((0x80 | CSBKO_BS_DWN_ACT, 0, 0, 0, bs_id >> 16 & 0xFF, bs_id >> 8 & 0xFF, bs_id & 0xFF,
+               src >> 16 & 0xFF, src >> 8 & 0xFF, src & 0xFF))
+    crc = bytes(a ^ b for a, b in zip(crc_ccitt162(d), CSBK_MASK))
+    b = np.zeros(BURST_BITS, dtype=np.uint8)
+    b[INFO_POS] = bptc_encode(d + crc)
+    b[ST_POS] = slot_type_bits(cc, DT_CSBK)
+    b[SYNC_POS] = SYNC_BITS["ms_data"]
+    return bytes_msb(b)
+
+
+def csbk_decode(burst_bits) -> bytes | None:
+    data, _ = bptc_decode(np.asarray(burst_bits)[INFO_POS])
+    crc = bytes(a ^ b for a, b in zip(data[10:12], CSBK_MASK))
+    return data[:10] if crc_ccitt162(data[:10]) == crc else None
+
+
+def bs_burst(burst: bytes, sync: str | None) -> bytes:
+    """A burst as a repeater sends it: BS-sourced sync instead of MS."""
+    b = bits_msb(burst).copy()
+    if sync:
+        b[SYNC_POS] = SYNC_BITS[sync]
+    return bytes_msb(b)

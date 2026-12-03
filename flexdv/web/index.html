@@ -130,17 +130,24 @@
     <h2>DMR</h2>
     <div class="seg" data-op="dmr"></div>
     <div data-show="dmr:rf">
-      <p class="hint">Simplex (direct mode): to another DMR radio or a simplex hotspot. Your DMR ID is set on the Station tab. Repeaters and duplex hotspots are not supported on RF yet.</p>
+      <p class="hint">Simplex: to another DMR radio or a simplex hotspot. Repeater: a DMR repeater or duplex hotspot through the transverter (set the repeater offset). Your DMR ID is set on the Station tab.</p>
       <div class="grid">
+        <label>Access<select data-k="dmr.rf.access"><option value="simplex">Simplex (direct)</option><option value="repeater">Repeater or duplex hotspot</option></select></label>
+        <label data-rpt="1">Timeslot<select data-k="dmr.rf.timeslot"><option value="1">1</option><option value="2">2</option></select></label>
         <label title="Transmit with the colour code, talkgroup and call type of the last DMR station heard, so the other radio unmutes. The settings below are used until a station has been heard.">Follow station heard<select data-k="dmr.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
-        <label>Talkgroup / ID<input data-k="dmr.rf.talkgroup" type="number"></label>
+        <label title="Type a number or part of a name to search the list chosen next to it.">Talkgroup / ID<input data-k="dmr.rf.talkgroup" type="text" inputmode="numeric" list="dmr-rf-tg-list" autocomplete="off"><small id="dmr-rf-tg-name"></small></label>
+        <label title="Which network's talkgroup names to offer (the repeater or hotspot's network).">Talkgroup list<select data-k="dmr.rf.tg_list"><option value="brandmeister">Brandmeister</option><option value="tgif">TGIF</option><option value="none">None</option></select></label>
         <label>Call type<select data-k="dmr.rf.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
         <label>Color code<input data-k="dmr.rf.color_code" type="number" min="0" max="15"></label>
         <label>Repeater offset (kHz)<input data-k="dmr.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label data-rpt="1" title="Lines the Flex's transmit bursts up with the repeater's timeslots. Found automatically: after each transmission FlexDV checks whether the repeater repeated you and adjusts this until it does, then keeps it.">TX timing (ms)<input data-k="dmr.rf.tx_timing_ms" type="number" step="0.5" min="0" max="59.5"><small id="dmr-timing-state"></small></label>
+        <label data-rpt="1">Find TX timing automatically<select data-k="dmr.rf.tx_timing_auto"><option value="true">Yes</option><option value="false">No</option></select></label>
         <label title="Radios and modems differ on polarity. Auto copies the last DMR station received (normal until one is heard).">TX polarity<select data-k="dmr.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
         <label title="Deviation trim. 0 dB = 1944 Hz on the outer symbols.">TX level (dB)<input data-k="dmr.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="dmr.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
       </div>
+      <datalist id="dmr-rf-tg-list"></datalist>
+      <p class="hint" data-rpt="1">On a repeater: listen until the repeater is up, then key. If it is quiet, the first press only wakes it (the status says so): release, wait for it, and key again. The first few transmissions also find the Flex's TX timing; after that it is kept.</p>
     </div>
     <div data-show="dmr:network">
       <p class="hint">FlexDV logs in to the network as a hotspot under your DMR ID (Station tab). Use the network's hotspot security password, not your web login. Key up once on a talkgroup to link it, as on any hotspot. The transmitter is held at 0 W while you talk to the network.</p>
@@ -411,8 +418,8 @@ function bindInputs() {
       if (inp.type === "number") val = val === "" ? 0 : Number(val);
       if (val === "true" || val === "false") val = val === "true";
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
-      if (k === "dmr.network.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
-      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network") render(); };
+      if (k === "dmr.network.talkgroup" || k === "dmr.rf.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
+      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k === "dmr.rf.access") render(); };
   });
 }
 
@@ -450,7 +457,10 @@ function render() {
     text: `${t.id} ${t.name}`, on: {click: () => { tgTarget.talkgroup = t.id; tgTarget.call_type = t.name.toLowerCase().includes("private") ? "private" : "group"; touch(); render(); }}})));
   const dnet = cfg.dmr.network.network || "brandmeister";
   $$("[data-net]").forEach(e => e.style.display = e.dataset.net === dnet ? "" : "none");
+  $$("[data-rpt]").forEach(e => e.style.display = cfg.dmr.rf.access === "repeater" ? "" : "none");
+  $("#dmr-timing-state").textContent = cfg.dmr.rf.tx_timing_locked ? "Found: the repeater repeats you at this setting." : "Not found yet.";
   loadLists(dnet);
+  if (cfg.dmr.rf.tg_list && cfg.dmr.rf.tg_list !== "none") loadLists(cfg.dmr.rf.tg_list);
   showTgName();
   const u = $("#dstar-urcall"); u.innerHTML = "";
   const urs = ["CQCQCQ", "       U", "       I", "       E"].concat(cfg.dstar.reflectors.map(r => (r.name + r.module).padEnd(7) + "L"));
@@ -482,7 +492,7 @@ async function loadLists(net) {
   try {
     dmrLists[net] = await (await fetch("/api/lists/dmr/" + net)).json();
     fillServers($(net === "tgif" ? "#tgif-servers" : "#bm-masters"));
-    if ((cfg.dmr.network.network || "brandmeister") === net) { fillTalkgroups(net); showTgName(); }
+    showTgName();
   } catch (e) { /* page still works with typed values */ }
   dmrListsLoading[net] = false;
 }
@@ -497,22 +507,30 @@ function fillServers(sel) {
   if (cur && !servers.some(s => s.id === cur)) sel.append(el("option", {value: cur, text: cur}));
   sel.value = cur;
 }
-function fillTalkgroups(net) {
-  const dl = $("#dmr-tg-list"), L = dmrLists[net];
+function fillTalkgroups(dl, net) {
+  const L = dmrLists[net];
+  if (net === "none") { if (dl.dataset.net !== "none") { dl.innerHTML = ""; dl.dataset.net = "none"; } return; }
   if (!L || dl.dataset.net === net) return;
   dl.innerHTML = ""; dl.dataset.net = net;
   const frag = document.createDocumentFragment();
   L.talkgroups.forEach(t => frag.append(el("option", {value: String(t.id), label: t.name ? `${t.id} ${t.name}` : String(t.id)})));
   dl.append(frag);
-  const src = {live: "from the network's list", cached: "saved copy of the network's list", "built-in": "built-in short list (no internet yet)"};
-  $("#dmr-list-src").textContent = `${L.talkgroups.length} talkgroups, ${L.servers.length} servers (${src[L.talkgroups_source] || L.talkgroups_source}).`;
+}
+function tgName(net, id) {
+  const L = dmrLists[net], t = L && L.talkgroups.find(t => t.id === Number(id));
+  return t ? t.name : "";
 }
 function showTgName() {
-  const net = cfg.dmr.network.network || "brandmeister", L = dmrLists[net], o = $("#dmr-tg-name");
-  if (!o) return;
-  fillTalkgroups(net);
-  const t = L && L.talkgroups.find(t => t.id === Number(cfg.dmr.network.talkgroup));
-  o.textContent = t ? t.name : "";
+  const net = cfg.dmr.network.network || "brandmeister", L = dmrLists[net];
+  fillTalkgroups($("#dmr-tg-list"), net);
+  $("#dmr-tg-name").textContent = tgName(net, cfg.dmr.network.talkgroup);
+  if (L) {
+    const src = {live: "from the network's list", cached: "saved copy of the network's list", "built-in": "built-in short list (no internet yet)"};
+    $("#dmr-list-src").textContent = `${L.talkgroups.length} talkgroups, ${L.servers.length} servers (${src[L.talkgroups_source] || L.talkgroups_source}).`;
+  }
+  const rnet = cfg.dmr.rf.tg_list || "brandmeister";
+  fillTalkgroups($("#dmr-rf-tg-list"), rnet);
+  $("#dmr-rf-tg-name").textContent = rnet === "none" ? "" : tgName(rnet, cfg.dmr.rf.talkgroup);
 }
 
 $("#save").onclick = async () => {

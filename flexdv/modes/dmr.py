@@ -10,9 +10,11 @@ RF RX: FM discriminator -> sync search -> burst flywheel (sync only every 6th vo
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 import time
+from collections import deque
 
 import numpy as np
 
@@ -28,26 +30,48 @@ log = logging.getLogger("flexdv.dmr")
 SPS = 5
 HZ_PER_UNIT = 1296.0           # FskModulator level 1.5 -> outer symbols +-1944 Hz (DMR)
 RRC_DMR = rrc_taps(0.2, SPS, 8)
+FS = 24000.0
 PRE_SYMS = 54                  # burst symbols before the centre sync / EMB
+FRAME_SAMPLES = D.FRAME_SYMS * SPS          # 1440: one TDMA frame (60 ms)
+TIMING_VALID_S = 2.5           # repeater downlink heard this recently: its slot timing still holds
+CAL_STEP_MS = 2.5              # timing search step (MMDVM's inbound window is ~3.7 ms wide)
+RAMP = 12                      # samples of RF ramp at each end of a repeater-mode burst
+
+
+class _Timed(np.ndarray):
+    """Radio audio packet carrying its arrival time (for repeater slot timing)."""
+    t: float | None = None
 SYNC_SYMS = 24
 VOICE_SYNC_SYMS = Y.bytes_to_symbols(D.bytes_msb(D.SYNC_BITS["ms_voice"]))
+BS_VOICE_SYNC_SYMS = Y.bytes_to_symbols(D.bytes_msb(D.SYNC_BITS["bs_voice"]))
 
 
 class DmrBurstDemod:
-    """Finds MS-sourced sync words and then hands out every burst of the transmission,
-    one per 60 ms, including the five voice bursts in each superframe that carry no sync.
+    """Finds DMR sync words and then hands out every burst of the transmission, including
+    the voice bursts that carry no sync (only every 6th voice burst of a slot has one).
 
-    Symbols come out as received, scaled to +-1/+-3 with the 'normal' level mapping; the
-    MS voice and data syncs are exact inverses of each other, so which one was seen (and
-    the polarity of the station) is settled by the engine from the burst contents."""
+    family "ms": a radio in direct mode (or our own simplex hotspot style): one burst
+        every 60 ms.  family "bs": a repeater or duplex hotspot downlink: a burst every
+        30 ms, alternating TS1/TS2, each preceded by a CACH that says which slot follows.
+
+    Symbols come out as received, scaled to +-1/+-3 with the 'normal' level mapping; voice
+    and data syncs are exact inverses of each other, so which one was seen (and the
+    polarity of the station) is settled by the engine from the burst contents.  For "bs"
+    the 12 CACH symbols come first.  Each burst also carries its absolute sample position
+    (of burst symbol 0) so a transmission can be timed from it."""
 
     def __init__(self, taps=RRC_DMR, sps: int = SPS, threshold: float = 0.85, locked_threshold: float = 0.70,
-                 max_missed: int = 7):
+                 max_missed: int | None = None, family: str = "ms"):
         self.fir = StreamingFIR(taps)
         self.sps = sps
-        self.ref = VOICE_SYNC_SYMS.astype(np.float64)
-        self.thr, self.lthr, self.max_missed = threshold, locked_threshold, max_missed
+        self.family = family
+        self.ref = (BS_VOICE_SYNC_SYMS if family == "bs" else VOICE_SYNC_SYMS).astype(np.float64)
+        self.period = D.SLOT_SYMS if family == "bs" else D.FRAME_SYMS
+        self.lead = D.CACH_SYMS if family == "bs" else 0
+        self.thr, self.lthr = threshold, locked_threshold
+        self.max_missed = max_missed if max_missed is not None else (14 if family == "bs" else 7)
         self.buf = np.zeros(0, dtype=np.float32)
+        self.abs0 = 0                     # absolute sample number of buf[0]
         self.next: int | None = None      # buffer index where the next burst's sync starts
         self.g = 1.0                      # |gain| of the last sync fit
         self.off = 0.0
@@ -75,9 +99,10 @@ class DmrBurstDemod:
             return 0.0
         return float(np.clip(0.5 * (c[0] - c[2]) / den, -0.5, 0.5))
 
-    def _burst(self, start: int, sync_sign: float | None) -> tuple[np.ndarray, float | None]:
+    def _burst(self, start: int, sync_sign: float | None) -> tuple[np.ndarray, float | None, float]:
         sps = self.sps
-        idx = start - PRE_SYMS * sps + np.arange(D.BURST_SYMS) * sps
+        first = start - (PRE_SYMS + self.lead) * sps
+        idx = first + np.arange(D.BURST_SYMS + self.lead) * sps
         if sync_sign is not None:
             seg = self.buf[start:start + SYNC_SYMS * sps:sps].astype(np.float64)
             a = np.vstack([self.ref * sync_sign, np.ones_like(self.ref)]).T
@@ -90,19 +115,21 @@ class DmrBurstDemod:
         fr = x - i0
         pls = self.buf[i0] * (1 - fr) + self.buf[i0 + 1] * fr
         sym = (pls - self.off) / self.g
-        # decision-directed refit over the whole burst (the flywheel bursts have no sync)
-        dec = np.clip(2 * np.round((sym + 3) / 2) - 3, -3, 3)
+        # decision-directed refit over the burst (the flywheel bursts have no sync)
+        body = sym[self.lead:]
+        dec = np.clip(2 * np.round((body + 3) / 2) - 3, -3, 3)
         a = np.vstack([dec, np.ones_like(dec)]).T
-        (g2, off2), *_ = np.linalg.lstsq(a, sym, rcond=None)
+        (g2, off2), *_ = np.linalg.lstsq(a, body, rcond=None)
         if 0.6 < g2 < 1.6:
             sym = (sym - off2) / g2
             if sync_sign is None:
                 self.g, self.off = self.g * float(g2), self.off + float(off2) * self.g
-        return sym.astype(np.float32), sync_sign
+        at = self.abs0 + start - PRE_SYMS * sps + self.mu
+        return sym.astype(np.float32), sync_sign, float(at)
 
-    def process(self, disc: np.ndarray) -> list[tuple[np.ndarray, float | None]]:
-        """-> list of (132 burst symbols, sync sign: +1 voice-sync-like, -1 data-sync-like,
-        None for a flywheel burst without a sync)"""
+    def process(self, disc: np.ndarray) -> list[tuple[np.ndarray, float | None, float]]:
+        """-> list of (burst symbols [CACH first for "bs"], sync sign: +1 voice-sync-like,
+        -1 data-sync-like, None for a flywheel burst without a sync, absolute position)"""
         new = self.fir(disc)
         if self._skip:
             # samples between bursts that were dropped before they arrived
@@ -110,7 +137,8 @@ class DmrBurstDemod:
             new, self._skip = new[n:], self._skip - n
         self.buf = np.concatenate([self.buf, new])
         sps = self.sps
-        pre, post = PRE_SYMS * sps, (SYNC_SYMS + PRE_SYMS) * sps + 2 * sps
+        pre = (PRE_SYMS + self.lead) * sps
+        post = (SYNC_SYMS + PRE_SYMS) * sps + 2 * sps
         out = []
         for _ in range(64):
             if self.next is None:
@@ -120,7 +148,8 @@ class DmrBurstDemod:
                 r = self._rho(lo, hi)
                 hits = np.flatnonzero(np.abs(r) > self.thr)
                 if not len(hits):
-                    self.buf = self.buf[max(0, hi - pre - 2):]
+                    drop = max(0, hi - pre - 2)
+                    self.buf, self.abs0 = self.buf[drop:], self.abs0 + drop
                     break
                 j0 = int(hits[0])
                 j = j0 + int(np.argmax(np.abs(r[j0:j0 + sps + 1])))
@@ -144,12 +173,13 @@ class DmrBurstDemod:
                         self.unlock()
                         continue
                     out.append(self._burst(start, None))
-            # next burst one TDMA frame (60 ms) later; keep what it needs before it
-            nxt = start + D.FRAME_SYMS * sps
+            # next burst one period later; keep what it needs before it
+            nxt = start + self.period * sps
             keep = nxt - pre - 4 * sps
             if keep > len(self.buf):
                 self._skip = keep - len(self.buf)
             self.buf = self.buf[keep:]
+            self.abs0 += keep
             self.next = nxt - keep
         return out
 
@@ -172,7 +202,18 @@ class DmrEngine(AmbeEngine):
         from ..dsp import FmSubcarrier
         self.fm = FmSubcarrier(fc=float(self._rf("offset_hz", 5000)), hz_per_unit=HZ_PER_UNIT, amp=0.7)
         self.demod = DmrBurstDemod()
+        self._family = "ms"
         self.mod = FskModulator(RRC_DMR, SPS, level=1.5)
+        # repeater mode: downlink timing and timed (TDMA) transmit
+        self._rxlog: deque = deque(maxlen=600)     # (arrival time, sample count at packet end)
+        self._demod_count = 0
+        self._pkt_t: float | None = None
+        self._slot_last: int | None = None
+        self._t_ref: float | None = None           # time our timeslot's burst starts on the downlink
+        self._t_ref_seen = 0.0
+        self._tdma: dict | None = None
+        self._cal: dict | None = None              # transmission waiting for proof the repeater heard it
+        self._cal_fails = 0
         self._pol: bool | None = None          # True = station heard is inverted vs MMDVM levels
         self._pol_time = 0.0
         self._cand: bool | None = None         # polarity guess from a lone voice sync
@@ -196,7 +237,8 @@ class DmrEngine(AmbeEngine):
         self._dec_times: list[float] = []
         self.diag.update({"headers_ok": 0, "terminators": 0, "voice_bursts": 0, "late_entry": 0,
                           "emb_lc_ok": 0, "emb_bad": 0, "rx_polarity": "?", "last_cc": None,
-                          "ambe_missing": 0, "late_drops": 0})
+                          "ambe_missing": 0, "late_drops": 0, "downlink_bursts": 0, "rx_slot": None,
+                          "tdma_bursts": 0, "tdma_underruns": 0})
 
     def _rf(self, key, default=None):
         return self.ctx.config.get("dmr", "rf", key, default=default)
@@ -227,7 +269,9 @@ class DmrEngine(AmbeEngine):
     def _target(self) -> tuple[int, bool]:
         """-> (talkgroup or ID, group call?)"""
         try:
-            if self._follow() and self._rf("learned_tg") is not None:
+            # on a repeater the talkgroup is the operator's choice (others talk on many);
+            # only the colour code follows the station heard there
+            if self._follow() and self._rf("learned_tg") is not None and not self._repeater():
                 return int(self._rf("learned_tg")) & 0xFFFFFF, not bool(self._rf("learned_private", False))
             return (int(self._rf("talkgroup", 99) or 99) & 0xFFFFFF,
                     str(self._rf("call_type", "group")).lower() != "private")
@@ -271,6 +315,9 @@ class DmrEngine(AmbeEngine):
         if self.network_mode:
             self._net_tx_start(src)
             return
+        if self._repeater():
+            self._repeater_tx_start(src)
+            return
         dst, group = self._target()
         self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)
         self._cc = self._cc_tx()
@@ -287,6 +334,227 @@ class DmrEngine(AmbeEngine):
         log.info("DMR TX ID %d -> %s %d, colour code %d, polarity %s%s", src, kind, dst, self._cc,
                  "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "")
+
+    # ---- repeater / duplex hotspot ----------------------------------------------------------
+    def _repeater(self) -> bool:
+        return str(self._rf("access", "simplex")).lower() == "repeater"
+
+    def repeater_offset_khz(self) -> float:
+        return super().repeater_offset_khz() if self._repeater() and not self.network_mode else 0.0
+
+    def _ts(self) -> int:
+        try:
+            return 1 if int(self._rf("timeslot", 2)) == 1 else 2
+        except (TypeError, ValueError):
+            return 2
+
+    def _timing_ms(self) -> float:
+        try:
+            return float(self._rf("tx_timing_ms", 0.0)) % 60.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _repeater_tx_start(self, src: int) -> None:
+        now = time.monotonic()
+        cc = self._cc_tx()
+        self.mod = FskModulator(RRC_DMR, SPS, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
+                                invert=self.tx_inverted())
+        if self._t_ref is None or now - self._t_ref_seen > TIMING_VALID_S:
+            # The repeater is not transmitting, so there is no slot timing to follow.  Wake it
+            # (BS_Dwn_Act CSBK, accepted at any timing); the next press follows its downlink.
+            self.modulator.write(self.mod(Y.bytes_to_symbols(bytes([0x5F]) * 60)))
+            for _ in range(4):
+                self._write(D.wakeup_burst(src, cc))
+            self.modulator.write(self.mod.flush())
+            self.status.detail = "Repeater wake-up sent: release PTT, wait for the repeater, then talk"
+            log.info("DMR repeater: no downlink heard in the last %.1f s; sent a wake-up (ID %d, colour code %d). "
+                     "Release PTT and key again while the repeater is up.", TIMING_VALID_S, src, cc)
+            return
+        dst, group = self._target()
+        self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)
+        self._cc = cc
+        self._frags = D.embedded_lc_encode(self._lc)
+        self._tx_ambe, self._n = [], 0
+        off = self._timing_ms()
+        self._tdma = {"q": deque(), "P": None, "p": 0, "b": [], "renders": [], "ending": False,
+                      "t_ref": self._t_ref, "off": off, "level": self.mod.level, "inv": self.mod.invert}
+        for _ in range(2):
+            self._tdma["q"].append(D.data_burst(self._lc, cc, D.DT_VOICE_LC_HEADER))
+        kind = "TG" if group else "private call to"
+        self.status.detail = f"TX {src} -> {kind} {dst} via repeater TS{self._ts()} (CC {cc})"
+        log.info("DMR repeater TX ID %d -> %s %d, timeslot %d, colour code %d, timing %.1f ms%s", src, kind, dst,
+                 self._ts(), cc, off, " (locked)" if self._rf("tx_timing_locked") else " (searching)")
+
+    def _render(self, burst: bytes) -> np.ndarray:
+        """One burst as transmitted on a repeater input: RF only for its own 27.5 ms."""
+        st = self._tdma
+        sym = Y.bytes_to_symbols(burst) * (-1.0 if st["inv"] else 1.0)
+        up = np.zeros(len(sym) * SPS, dtype=np.float32)
+        up[::SPS] = sym
+        bb = np.convolve(up, RRC_DMR) * (st["level"] / 3.0) * (SPS / float(np.sum(RRC_DMR)))
+        env = np.ones(len(bb), dtype=np.float32)
+        ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(RAMP) / RAMP)
+        env[:RAMP], env[-RAMP:] = ramp, ramp[::-1]
+        return (self.fm.modulate_iq(bb) * env).astype(np.complex64)
+
+    def tx_packet(self, mic: np.ndarray) -> np.ndarray:
+        st = self._tdma
+        if st is None or self.network_mode:
+            return super().tx_packet(mic)
+        try:
+            self._txq.put_nowait(mic)
+        except queue.Full:
+            pass
+        self.diag["tx_packets"] += 1
+        n = len(mic)
+        now = time.monotonic()
+        p = st["p"]
+        st["p"] = p + n
+        if len(st["b"]) < 400:
+            st["b"].append(now - p / FS)          # earliest arrival ~ the radio's sample clock
+        out = np.zeros(n, dtype=np.complex64)
+        d0 = (len(RRC_DMR) - 1) // 2
+        if st["P"] is None:
+            if len(st["b"]) < 20 or not st["q"]:
+                return out                       # no RF until the burst timing is set
+            b = min(st["b"])
+            p0 = (st["t_ref"] + st["off"] / 1000.0 - b) * FS
+            k = math.ceil((p + n + 2 * d0 - p0) / FRAME_SAMPLES)
+            st["P"] = p0 + k * FRAME_SAMPLES
+        while st["P"] - d0 < p + n + FRAME_SAMPLES:
+            if st["q"]:
+                arr = self._render(st["q"].popleft())
+                st["renders"].append((int(round(st["P"])) - d0, arr))
+                self.diag["tdma_bursts"] += 1
+            elif st["ending"]:
+                break
+            else:
+                self.diag["tdma_underruns"] += 1       # voice late: leave this frame empty
+            st["P"] += FRAME_SAMPLES
+        keep = []
+        for start, arr in st["renders"]:
+            a, z = max(start, p), min(start + len(arr), p + n)
+            if z > a:
+                out[a - p:z - p] += arr[a - start:z - start]
+            if start + len(arr) > p + n:
+                keep.append((start, arr))
+        st["renders"] = keep
+        return out
+
+    def tx_finished(self) -> bool:
+        st = self._tdma
+        if st is None:
+            return super().tx_finished()
+        return st["ending"] and not st["q"] and not st["renders"] and \
+            time.monotonic() - getattr(self, "_tx_end_time", 0) > 0.3
+
+    def rx_resumed(self) -> None:
+        super().rx_resumed()
+        # our transmission broke the receive timeline: search afresh instead of waiting
+        # for the old burst timing to time out
+        self.demod.reset()
+        self.demod.abs0 = self._demod_count
+        self._slot_last = None
+        if self._tdma is not None:
+            self._tdma = None
+            if self._cal is not None:
+                self._cal["end"] = time.monotonic()
+                self._cal["downlink"] = 0
+
+    # timing search: did the repeater repeat us?
+    def _cal_evidence(self, src: int, slot: int | None) -> None:
+        c = self._cal
+        if c is None or c.get("end") is None:
+            return
+        if src == c["src"]:
+            self._cal = None
+            self._cal_fails = 0
+            if slot is not None and slot != self._ts():
+                off = (c["off"] + 30.0) % 60.0
+                self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
+                log.info("DMR repeater heard us, but on timeslot %d: timing moved by 30 ms to %.1f ms", slot, off)
+                return
+            if not self._rf("tx_timing_locked"):
+                self.ctx.config.update({"dmr": {"rf": {"tx_timing_locked": True, "tx_timing_ms": round(c["off"], 2)}}})
+            log.info("DMR repeater repeated our transmission: timing %.1f ms works, saved", c["off"])
+        else:
+            self._cal_fail(f"it repeated ID {src} instead")
+
+    def _cal_fail(self, why: str) -> None:
+        c, self._cal = self._cal, None
+        if c is None:
+            return
+        self._cal_fails += 1
+        locked = bool(self._rf("tx_timing_locked"))
+        if locked and self._cal_fails < 2:
+            log.info("DMR repeater did not repeat our transmission (%s); timing %.1f ms stays (locked)", why, c["off"])
+            return
+        if not bool(self._rf("tx_timing_auto", True)):
+            log.info("DMR repeater did not repeat our transmission (%s); automatic timing is off", why)
+            return
+        off = (c["off"] + CAL_STEP_MS) % 60.0
+        self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2), "tx_timing_locked": False}}})
+        log.info("DMR repeater did not repeat our transmission (%s); next try with timing %.1f ms "
+                 "(the search takes up to %d presses, once)", why, off, int(30 / CAL_STEP_MS))
+
+    def _cal_tick(self) -> None:
+        c = self._cal
+        if c is None or c.get("end") is None:
+            return
+        if time.monotonic() - c["end"] > 4.0:
+            if c.get("downlink", 0) >= 20:
+                self._cal_fail("only its own idle signal followed")
+            else:
+                self._cal = None
+                log.info("DMR repeater: no downlink after our transmission; timing %.1f ms not judged", c["off"])
+
+    # receive timing: radio packet arrival times -> when a downlink burst was on the air
+    def rx_packet(self, samples: np.ndarray) -> np.ndarray:
+        if self._repeater() and not self.network_mode:
+            samples = samples.view(_Timed)
+            samples.t = time.monotonic()
+        return super().rx_packet(samples)
+
+    def shape_rx(self, audio):
+        self._pkt_t = getattr(audio, "t", None)
+        return self.fm.demodulate(np.asarray(audio))
+
+    def _rx_time(self, pos: float) -> float | None:
+        if not self._rxlog:
+            return None
+        return min(t - n / FS for t, n in self._rxlog) + pos / FS
+
+    def _bs_burst(self, sym: np.ndarray, sign: float | None, at: float) -> None:
+        body = sym[D.CACH_SYMS:]
+        if self._pol is None:
+            if sign is not None:
+                self._burst(body, sign)            # polarity from data bursts (idle, CSBK, LC)
+            return
+        if sign is not None:
+            self._pol_time = time.monotonic()      # the downlink is up: keep the polarity
+        tc, _, dist = D.cach_decode(self._bits(sym[:D.CACH_SYMS], self._pol))
+        slot = tc + 1
+        if self._slot_last is not None and slot == self._slot_last and dist > 0:
+            slot = 3 - self._slot_last             # the slots alternate; trust that over a fixed bit
+        self._slot_last = slot
+        d = self.diag
+        d["downlink_bursts"] += 1
+        if self._cal is not None and self._cal.get("end") is not None:
+            self._cal["downlink"] = self._cal.get("downlink", 0) + 1
+        t = self._rx_time(at)
+        if t is not None:
+            self._t_ref = t if slot == self._ts() else t + 0.030
+            self._t_ref_seen = time.monotonic()
+        if slot != self._ts():
+            if sign is not None and self._cal is not None:
+                bits = self._bits(body, self._pol)
+                if (sign > 0) == self._pol:                 # a data burst on the other slot
+                    got = self._data_burst(bits)
+                    if got is not None:
+                        self._cal_evidence(got[2].src, slot)
+            return
+        d["rx_slot"] = slot
+        self._burst(body, sign)
 
     def _net_tx_start(self, src: int) -> None:
         cli = self.ctx.net.client("DMR") if self.ctx.net else None
@@ -336,7 +604,9 @@ class DmrEngine(AmbeEngine):
     def _send_voice(self) -> None:
         ambe, self._tx_ambe = self._tx_ambe[:3], self._tx_ambe[3:]
         burst = D.voice_burst(ambe, self._n, self._cc, self._frags)
-        if self._netcli is not None:
+        if self._tdma is not None:
+            self._tdma["q"].append(burst)
+        elif self._netcli is not None:
             lc = self._lc
             self._netcli.send_burst(lc.src, lc.dst, lc.group, "sync" if self._n == 0 else "voice", self._n, burst)
         else:
@@ -357,6 +627,13 @@ class DmrEngine(AmbeEngine):
             log.info("DMR network TX ended: %d packets sent", self._netcli.sent)
             self._lc, self._netcli = None, None
             return
+        if self._tdma is not None:
+            for _ in range(2):
+                self._tdma["q"].append(D.data_burst(self._lc, self._cc, D.DT_TERMINATOR_WITH_LC))
+            self._tdma["ending"] = True
+            self._cal = {"src": self._lc.src, "off": self._tdma["off"], "end": None}
+            self._lc = None
+            return
         for _ in range(2):
             self._write(D.data_burst(self._lc, self._cc, D.DT_TERMINATOR_WITH_LC))
         self.modulator.write(self.mod.flush())
@@ -367,10 +644,26 @@ class DmrEngine(AmbeEngine):
         if self.network_mode:
             return
         now = time.monotonic()
+        fam = "bs" if self._repeater() else "ms"
+        if fam != self._family:
+            self._family = fam
+            self.demod = DmrBurstDemod(family=fam)
+            self.demod.abs0 = self._demod_count
+            self._slot_last = None
+        t = self._pkt_t if self._pkt_t is not None else now
+        self._pkt_t = None
+        if self._rxlog and t - self._rxlog[-1][0] > 0.25:
+            self._rxlog.clear()                    # a gap (we transmitted): start the clock fit again
+        self._demod_count += len(disc)
+        self._rxlog.append((t, self._demod_count))
         if self._pol is not None and now - self._pol_time > 10 and self.status.state != "rx":
             self._pol = None
-        for sym, sign in self.demod.process(disc):
-            self._burst(sym, sign)
+        for sym, sign, at in self.demod.process(disc):
+            if self._family == "bs":
+                self._bs_burst(sym, sign, at)
+            else:
+                self._burst(sym, sign)
+        self._cal_tick()
         if self.status.state == "rx" and now - self._last_good > 0.5:
             self._end_over("signal lost")
 
@@ -393,6 +686,11 @@ class DmrEngine(AmbeEngine):
             if self._pol is None:
                 # polarity unknown: only a data burst with a good LC can settle it
                 inv = sign > 0                       # voice-sync shape read inverted = data sync
+                if self._family == "bs":
+                    cc, dt, dist = D.slot_type_decode(self._bits(sym, inv))
+                    if dist <= 1 and dt in (D.DT_CSBK, D.DT_IDLE):
+                        self._good(inv)              # a repeater's idle or CSBK burst
+                        return
                 got = self._data_burst(self._bits(sym, inv))
                 if got is None:
                     # perhaps voice burst A (joined mid-call): the next burst's EMB will tell
@@ -456,6 +754,8 @@ class DmrEngine(AmbeEngine):
                     lc = D.embedded_lc_decode(self._emb_frags)
                     if lc is not None:
                         d["emb_lc_ok"] += 1
+                        if self._cal is not None:
+                            self._cal_evidence(lc.src, self._ts() if self._family == "bs" else None)
                         if self._rx_lc is None or (lc.src, lc.dst) != (self._rx_lc.src, self._rx_lc.dst):
                             self._rx_lc = lc
                             self._show(lc, "embedded LC")
@@ -465,6 +765,8 @@ class DmrEngine(AmbeEngine):
 
     def _data(self, cc: int, dt: int, lc: D.LC) -> None:
         self.diag["last_cc"] = cc
+        if self._cal is not None:
+            self._cal_evidence(lc.src, self._ts() if self._family == "bs" else None)
         if dt == D.DT_VOICE_LC_HEADER:
             self.diag["headers_ok"] += 1
             self._last_good = time.monotonic()
@@ -574,9 +876,6 @@ class DmrEngine(AmbeEngine):
     # ---- software FM on the DIGU I/Q stream ------------------------------------------
     def shape_tx(self, baseband):
         return self.fm.modulate_iq(baseband) if len(baseband) else baseband
-
-    def shape_rx(self, audio):
-        return self.fm.demodulate(audio)
 
     def dial_is_channel(self) -> bool:
         return bool(self._rf("dial_is_channel", True))

@@ -149,6 +149,8 @@ class App:
             self.ctx.ambe.reset()
             asyncio.get_running_loop().run_in_executor(None, self.ctx.ambe.locate)
         await self.ctx.net.reconnect()
+        if self.waveform is not None:
+            await self.waveform.set_repeater_offset()       # repeater offset / access changed
 
     def rescan_ambe(self) -> None:
         self.ctx.ambe.reset()

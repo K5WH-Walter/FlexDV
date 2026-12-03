@@ -204,6 +204,13 @@ class ModeEngine:
     def xit_hz(self) -> int:
         return 0
 
+    def repeater_offset_khz(self) -> float:
+        """Transmit offset for repeater use (the mode page's 'Repeater offset', kHz)."""
+        try:
+            return float(self.ctx.config.get(self.config_key, "rf", "repeater_offset_khz", default=0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
     def rit_hz(self) -> int:
         return 0
 

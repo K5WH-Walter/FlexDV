@@ -60,9 +60,14 @@ DEFAULTS: dict[str, Any] = {
     "dmr": {
         "operation": "rf",         # rf | network
         "rf": {
+            "access": "simplex",   # simplex (direct mode) | repeater (repeater or duplex hotspot)
             "color_code": 1,
-            "timeslot": 2,
+            "timeslot": 2,         # repeater: the timeslot to listen and talk on
             "talkgroup": 99,       # 99 = the usual simplex calling group
+            "tg_list": "brandmeister",  # talkgroup list offered on the page: brandmeister | tgif | none
+            "tx_timing_ms": 0.0,   # repeater: Flex transmit timing correction (found automatically)
+            "tx_timing_auto": True,
+            "tx_timing_locked": False,
             "call_type": "group",  # group | private
             "repeater_offset_khz": 0,
             "offset_hz": 5000, "dial_is_channel": True,
@@ -295,6 +300,10 @@ def validate(c: dict) -> list[str]:
     rf = c.get("dmr", {}).get("rf", {})
     if "color_code" in rf and not (0 <= int(rf["color_code"]) <= 15):
         errs.append("DMR color code must be 0-15.")
+    if "access" in rf and rf["access"] not in ("simplex", "repeater"):
+        errs.append("DMR RF access must be simplex or repeater.")
+    if "tx_timing_ms" in rf and not (0 <= float(rf["tx_timing_ms"]) < 60):
+        errs.append("DMR TX timing must be 0 to 59.9 ms.")
     if "timeslot" in rf and int(rf["timeslot"]) not in (1, 2):
         errs.append("DMR timeslot must be 1 or 2.")
     if "talkgroup" in rf and not (1 <= int(rf["talkgroup"]) <= 16_777_215):

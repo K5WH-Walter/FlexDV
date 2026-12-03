@@ -24,7 +24,7 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 | Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
 |---|---|---|---|---|---|
 | **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
-| **DMR** | ✅ simplex | ✅ simplex | ✅ Brandmeister, TGIF | ✅ Brandmeister, TGIF | AMBE+2 on DVSI stick |
+| **DMR** | ✅ simplex, repeater* | ✅ simplex, repeater | ✅ Brandmeister, TGIF | ✅ Brandmeister, TGIF | AMBE+2 on DVSI stick |
 | **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
 | **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
 | **NXDN 4800** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
@@ -161,7 +161,12 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   full LC with BPTC(196,96) and RS(12,9), EMB QR(16,7), embedded LC; byte-for-byte against
   compiled MMDVMHost), `modes/dmr.py` (MS-sourced bursts with MMDVM's DMO fill on transmit;
   sync search plus a 60 ms burst flywheel on receive, late entry from the embedded LC).
-  Repeaters and duplex hotspots (BS-sourced, slot timing from the CACH) are next.
+- **DMR repeaters and duplex hotspots** (v0.9.0): receive follows the BS-sourced downlink
+  (CACH slot bit, one chosen timeslot); transmit sends MS bursts only in our slot, timed from
+  the downlink, with RF off in the other slot. A quiet repeater is woken with a BS_Dwn_Act
+  CSBK. \*The Flex's transmit timing correction is found automatically: after each
+  transmission FlexDV checks the repeater's hang-time LC for its own ID and steps the
+  correction until it is repeated (simulated; to be confirmed on air).
 - **DMR networks** (v0.8.0): Brandmeister and TGIF over the MMDVM "Homebrew" protocol, transmit
   and receive. Server and talkgroup pulldowns come from each network's published list
   (`net/lists.py`), cached on disk, with a built-in copy for when there is no internet.

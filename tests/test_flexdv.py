@@ -1855,3 +1855,220 @@ def test_web_lists_endpoint(cfg):
         ws._srv.close()
     asyncio.run(go())
     assert len(out["brandmeister"]["servers"]) == 40 and out["tgif"]["talkgroups"][0]["id"] == 31665
+
+
+# ---------------- DMR through a repeater or duplex hotspot ----------------
+def test_dmr_csbk_crc_matches_mmdvmhost():
+    from flexdv.modes import dmrlib as D
+    # CCRC::addCCITT162 on these 10 bytes (compiled MMDVMHost)
+    assert D.crc_ccitt162(bytes.fromhex("b80000000000002f64d1")).hex() == "4a5e"
+    assert D.crc_ccitt162(bytes.fromhex("0102030405060708090a")).hex() == "32b4"
+    w = D.bits_msb(D.wakeup_burst(3106001, 5))
+    assert D.slot_type_decode(w)[:2] == (5, D.DT_CSBK)
+    assert D.csbk_decode(w) == bytes.fromhex("b80000000000002f64d1")
+
+
+def test_dmr_cach_slot_bit():
+    import numpy as np
+    from flexdv.modes import dmrlib as D
+    for tc in (0, 1):
+        for at in (0, 1):
+            b = D.cach_bits(tc, at).copy()
+            assert D.cach_decode(b)[:2] == (tc, at)
+            b[D.TACT_POS[3]] ^= 1                     # one error in the TACT: corrected
+            assert D.cach_decode(b)[:2] == (tc, at)
+
+
+def _rpt_idle(cc):
+    import numpy as np
+    from flexdv.modes import dmrlib as D
+    b = np.zeros(264, np.uint8)
+    b[D.INFO_POS] = np.random.default_rng(1).integers(0, 2, 196)
+    b[D.ST_POS] = D.slot_type_bits(cc, D.DT_IDLE)
+    b[D.SYNC_POS] = D.SYNC_BITS["bs_data"]
+    return D.bytes_msb(b)
+
+
+def _rpt_downlink(cc=1, call_slot=2, src=3100099, dst=91, n_voice=30, lead=10, tail=10):
+    """A repeater downlink: CACH + burst, TS1/TS2 alternating, idle on the free slot."""
+    import numpy as np
+    from flexdv.modes import dmrlib as D, ysflib as Y
+    lc = D.LC(src=src, dst=dst)
+    fr = D.embedded_lc_encode(lc)
+    call = [D.bs_burst(D.data_burst(lc, cc, 1), "bs_data")] * 2
+    for k in range(n_voice):
+        a = [_FakeDmrDev.frame(3 * k + j + 1) for j in range(3)]
+        call.append(D.bs_burst(D.voice_burst(a, k % 6, cc, fr), "bs_voice" if k % 6 == 0 else None))
+    call += [D.bs_burst(D.data_burst(lc, cc, 2), "bs_data")] * 3
+    total = lead + len(call) + tail
+    slots = {3 - call_slot: [_rpt_idle(cc)] * total,
+             call_slot: [_rpt_idle(cc)] * lead + call + [_rpt_idle(cc)] * tail}
+    out = []
+    for f in range(total):
+        for ts in (1, 2):
+            out.append(Y.bytes_to_symbols(D.bytes_msb(D.cach_bits(ts - 1))))
+            out.append(Y.bytes_to_symbols(slots[ts][f]))
+    return np.concatenate(out)
+
+
+def _rpt_air(syms, invert=False):
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dmr import RRC_DMR, SPS
+    from flexdv.modes.fsk4 import FskModulator
+    mod = FskModulator(RRC_DMR, SPS, level=1.5, invert=invert)
+    bb = np.concatenate([mod(syms), mod.flush()])
+    return np.real(FmSubcarrier(fc=5100.0, hz_per_unit=1296.0, amp=0.5).modulate_iq(bb)).astype(np.float32)
+
+
+def _rpt_engine(cfg):
+    from flexdv.modes.dmr import DmrEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeDmrAmbe()
+    return DmrEngine(ctx), ctx
+
+
+def test_dmr_repeater_receive_picks_the_timeslot(cfg):
+    import numpy as np
+    cfg.update({"dmr": {"rf": {"access": "repeater", "timeslot": 2}}})
+    for invert in (False, True):
+        y = _rpt_air(_rpt_downlink(), invert)
+        y = y + 0.04 * np.random.default_rng(3).standard_normal(len(y)).astype(np.float32)
+        e, ctx = _rpt_engine(cfg)
+        for i in range(0, len(y), 128):
+            e.demodulate(e.shape_rx(y[i:i + 128]))
+        e.flush_decoder()
+        assert ctx.ambe.dev.decoded == [_FakeDmrDev.frame(i) for i in range(1, 91)]
+        assert e.status.last_heard == "3100099" and e.diag["rx_slot"] == 2
+        assert e.diag["rx_polarity"] == ("inverted" if invert else "normal")
+    cfg.update({"dmr": {"rf": {"timeslot": 1}}})                  # the call is on TS2: not ours
+    e, ctx = _rpt_engine(cfg)
+    y = _rpt_air(_rpt_downlink())
+    for i in range(0, len(y), 128):
+        e.demodulate(e.shape_rx(y[i:i + 128]))
+    assert e.diag["voice_bursts"] == 0 and e.diag["downlink_bursts"] > 100
+
+
+def _rpt_session(cfg, monkeypatch, Lr=0.037, Lt=0.051, presses=1, judge=None, seed=5):
+    """Downlink heard, then key-ups with the repeater judging our timing.  Fake clock."""
+    import numpy as np
+    import flexdv.modes.dmr as M
+    rng = np.random.default_rng(seed)
+    T = [100.0]
+    monkeypatch.setattr(M.time, "monotonic", lambda: T[0])
+    G = 100.0
+    d0 = (len(M.RRC_DMR) - 1) // 2
+    e, ctx = _rpt_engine(cfg)
+
+    def feed(syms, m):
+        y = _rpt_air(syms)
+        t0 = G + 0.06 * m
+        for i in range(0, len(y), 128):
+            end = min(i + 128, len(y))
+            T[0] = t0 + end / 24000 + Lr + rng.uniform(0, 0.002)
+            a = y[i:end].view(M._Timed)
+            a.t = T[0]
+            e.demodulate(e.shape_rx(a))
+        return m + len(syms) // 288
+    m = feed(_rpt_downlink(n_voice=6), 0)
+    results = []
+    for press in range(presses):
+        T[0] += 0.3
+        e.transmitting, e._tx_ending = True, False
+        e.on_tx_start()
+        c0, out = T[0] + 0.01, []
+        for j in range(200):
+            T[0] = c0 + j * 128 / 24000 + rng.uniform(0, 0.002)
+            if j % 15 == 0 and j < 150:
+                for _ in range(4):
+                    e.encode_voice(np.zeros(160, np.float32))
+            if j == 150:
+                e.end_tx()
+            out.append(e.tx_packet(np.zeros(128, np.float32)))
+        out = np.concatenate(out)
+        on = np.abs(out) > 0.25
+        starts = np.flatnonzero(on[1:] & ~on[:-1]) + 1
+        r = ((c0 + (starts - 1 + d0) / 24000 + Lt - (G + (12 * 5 + d0) / 24000)) * 1000) % 60  # vs TS1
+        results.append((r, e, out))
+        T[0] += 0.05
+        e.transmitting = False
+        e.rx_resumed()
+        m = int(np.ceil((T[0] - Lr - G) / 0.06)) + 1
+        slot = 1 if (r[0] < 1.9 or r[0] > 58.1) else 2 if abs(r[0] - 30) < 1.9 else None
+        if slot:
+            m = feed(_rpt_downlink(call_slot=slot, src=3106001, n_voice=0, lead=1, tail=40), m)
+        else:
+            m = feed(_rpt_downlink(n_voice=0, lead=60, tail=0), m)
+        if cfg.get("dmr", "rf", "tx_timing_locked"):
+            break
+    return results
+
+
+def test_dmr_repeater_tx_lands_on_the_slot_grid(cfg, monkeypatch):
+    import numpy as np
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 29.5, "tx_timing_auto": False}}})
+    (r, e, out), = _rpt_session(cfg, monkeypatch, presses=1)
+    # Lr + Lt + 2.5 ms filter delays = 90.5 ms; 29.5 ms more = 120 ms = two frames, and the
+    # TS2 burst is 30 ms after TS1's: 30 ms after the TS1 grid, every burst, exactly
+    assert len(r) >= 15 and np.ptp(r) < 0.01 and abs(r[0] - 30) < 0.3
+    assert e.diag["tdma_underruns"] == 0
+    on = np.abs(out) > 0.25                                   # RF only during our 27.5 ms bursts
+    assert 0.40 < on[np.argmax(on):].mean() < 0.52
+
+
+def test_dmr_repeater_timing_found_automatically(cfg, monkeypatch):
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "timeslot": 2}}})
+    res = _rpt_session(cfg, monkeypatch, Lr=0.012, Lt=0.020, presses=16)
+    assert cfg.get("dmr", "rf", "tx_timing_locked")
+    assert abs(res[-1][0][0] - 30) < 1.9                     # last press: on TS2, where it belongs
+    assert len(res) <= 14
+
+
+def test_dmr_repeater_wakes_a_quiet_repeater(cfg):
+    import numpy as np
+    from flexdv.modes import dmrlib as D, ysflib as Y
+    from flexdv.modes.dmr import DmrBurstDemod
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "color_code": 4}}})
+    e, ctx = _rpt_engine(cfg)
+    e.transmitting = True
+    e.on_tx_start()                                          # nothing heard: no slot timing
+    assert "wake-up" in e.status.detail and e._tdma is None
+    bb = e.modulator.read(len(e.modulator), pad=False)
+    z = np.real(e.fm.modulate_iq(bb)).astype(np.float32)
+    dm = DmrBurstDemod()
+    sym, sign, at = dm.process(e.fm.demodulate(np.concatenate([np.zeros(2000, np.float32), z,
+                                                                np.zeros(4000, np.float32)])))[0]
+    b = (Y.symbols_to_soft_bits(sym) > 0).astype(np.uint8)
+    assert D.slot_type_decode(b)[:2] == (4, D.DT_CSBK)
+    assert D.csbk_decode(b)[7:10] == (3106001).to_bytes(3, "big")
+
+
+def test_dmr_repeater_keeps_its_talkgroup(cfg):
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "talkgroup": 3148,
+                                                               "learned_cc": 3, "learned_tg": 91}}})
+    e, _ = _rpt_engine(cfg)
+    assert e._target() == (3148, True) and e._cc_tx() == 3
+    cfg.update({"dmr": {"rf": {"access": "simplex"}}})
+    assert e._target() == (91, True)
+
+
+def test_waveform_sets_and_restores_repeater_offset(cfg):
+    from flexdv.modes.dmr import DmrEngine
+    cfg.update({"dmr": {"rf": {"access": "repeater", "repeater_offset_khz": -600}}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 "
+                     "repeater_offset_dir=SIMPLEX fm_repeater_offset_freq=0.000000 in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert "slice set 0 repeater_offset_dir=down fm_repeater_offset_freq=0.600000" in radio.commands
+    assert "slice set 0 repeater_offset_dir=simplex fm_repeater_offset_freq=0.000000" in radio.commands
