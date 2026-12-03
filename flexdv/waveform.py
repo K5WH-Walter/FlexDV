@@ -56,6 +56,7 @@ class WaveformContext:
     ambe: object = None          # ambe.manager.AmbeManager
     net: object = None           # net.manager.NetworkManager
     lists: object = None         # net.lists.Lists (server and talkgroup pulldowns)
+    heard: object = None         # heardlog.HeardLog (stations heard, all modes)
     radio_callsign: str = ""
     radio_grid: str = ""
     extra: dict = field(default_factory=dict)

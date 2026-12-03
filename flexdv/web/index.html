@@ -72,6 +72,18 @@
            padding: 10px 20px; display: flex; gap: 12px; align-items: center; }
   #msg { font-size: 13px; color: var(--muted); } #msg.err { color: var(--bad); } #msg.ok { color: var(--ok); }
   .pw { display: flex; gap: 6px; } .pw input { flex: 1; }
+  .rx-now { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .rx-card { background: var(--bg); border: 1px solid var(--ok); border-radius: var(--radius); padding: 14px 16px; }
+  .rx-card .call { font: 700 34px/1.1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; color: var(--ok); }
+  .rx-card .name { font-size: 18px; margin-top: 4px; } .rx-card .loc { color: var(--muted); font-size: 14px; }
+  .rx-card .meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; font: 13px ui-monospace, Menlo, monospace; }
+  .rx-card .meta span { background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; }
+  .rx-idle { color: var(--muted); font-size: 14px; padding: 6px 0; }
+  #heard-table td { padding: 5px 6px; border-top: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+  #heard-table td.c { font: 600 14px ui-monospace, Menlo, monospace; color: var(--accent); white-space: nowrap; }
+  #heard-table tr.now td { background: rgba(63, 185, 80, .10); }
+  #heard-table td.m, #heard-table td.t { font-family: ui-monospace, Menlo, monospace; white-space: nowrap; color: var(--muted); }
+  .pill.rx { color: #0f1419; background: var(--ok); border-color: var(--ok); }
   @media (max-width: 600px) { .kv { grid-template-columns: 110px 1fr; } main { padding: 12px; } }
 </style>
 </head>
@@ -85,6 +97,7 @@
   <span class="pill" id="p-ambe">AMBE: -</span>
   <span class="pill" id="p-net">net: -</span>
   <span class="spacer"></span>
+  <span class="pill" id="p-heard" style="display:none" title="Station being received"></span>
   <span class="pill" id="p-tx">RX</span>
   <a class="contact" href="http://www.k5wh.net/zoom" target="_blank" rel="noopener"
      title="Questions about FlexDV? Ask K5WH on the 24/7 ham radio Zoom help channel">FlexDV by <b>K5WH</b><br><span>questions: www.k5wh.net/zoom</span></a>
@@ -102,6 +115,25 @@
     <h2>Modes</h2>
     <p class="hint">Green means that part works in this build. The other parts are listed under Phase 2 in the README.</p>
     <div class="modes" id="st-modes"></div>
+  </div>
+</section>
+
+<section id="heard">
+  <div class="card">
+    <h2>Receiving now</h2>
+    <div class="rx-now" id="rx-now"><div class="rx-idle">Nobody on the air right now.</div></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between"><h2>Stations heard</h2>
+      <button class="btn small" type="button" id="heard-clear">clear list</button></div>
+    <p class="hint">All modes, RF and network. Names and locations come from the RadioID user database below (DMR and NXDN by ID; D-STAR, Fusion and M17 by callsign).</p>
+    <div style="overflow-x:auto"><table id="heard-table"><thead><tr><th>Time</th><th>Mode</th><th>Callsign</th><th>Name</th><th>Location</th><th>ID</th><th>To</th><th>Via</th><th>Sec</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="card">
+    <h2>User database</h2>
+    <p class="hint">RadioID's list of DMR and NXDN users, kept on this computer like a radio's digital contact list. It updates itself weekly; update it now after new IDs are issued.</p>
+    <div class="kv" id="db-kv"></div>
+    <div class="row" style="margin-top:12px"><button class="btn" type="button" id="db-update">Update now</button><span class="hint" id="db-state"></span></div>
   </div>
 </section>
 
@@ -375,7 +407,7 @@
 </footer>
 
 <script>
-const TABS = [["status","Status"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
+const TABS = [["status","Status"],["heard","Heard"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
               ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"],["diag","Diagnostics"]];
 const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", M17:"m17"};
 let cfg = null, dirty = false;
@@ -603,7 +635,59 @@ $("#raw-go").onclick = async () => { $("#raw-state").textContent = "recording 3 
   const r = await (await fetch("/api/rawcapture", {method: "POST"})).json();
   if (r.ok) { $("#raw-state").textContent = `${r.packets} packets, sequence gaps ${r.seq_gaps}`; $("#raw-dl").style.display = ""; loadLog(); }
   else $("#raw-state").textContent = r.error || "failed"; };
-(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); loadLog(); })();
+// ---- stations heard ----
+const MODE_NAME = {DMR: "DMR", DSTR: "D-STAR", YSF: "Fusion", NXDN: "NXDN", M17: "M17"};
+function hhmm(t) { return new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}); }
+function rxCard(e) {
+  const meta = el("div", {class: "meta"}, el("span", {text: MODE_NAME[e.mode] || e.mode}), el("span", {text: e.via}));
+  if (e.id) meta.append(el("span", {text: "ID " + e.id}));
+  if (e.dst) meta.append(el("span", {text: e.dst}));
+  meta.append(el("span", {text: e.seconds.toFixed(0) + " s"}));
+  return el("div", {class: "rx-card"}, el("div", {class: "call", text: e.call || e.src}),
+            el("div", {class: "name", text: e.name || ""}), el("div", {class: "loc", text: e.location || ""}), meta);
+}
+let heardSig = "";
+async function pollHeard() {
+  try {
+    const h = await (await fetch("/api/heard")).json();
+    const ph = $("#p-heard");
+    if (h.now.length) { const e = h.now[0]; ph.style.display = ""; ph.className = "pill rx";
+      ph.textContent = `${MODE_NAME[e.mode] || e.mode} ${e.call || e.src}${e.name ? " " + e.name.split(" ")[0] : ""}`; }
+    else ph.style.display = "none";
+    if (!$("#heard").classList.contains("active")) return;
+    const nowBox = $("#rx-now"); nowBox.innerHTML = "";
+    if (h.now.length) h.now.forEach(e => nowBox.append(rxCard(e)));
+    else nowBox.append(el("div", {class: "rx-idle", text: "Nobody on the air right now."}));
+    const sig = JSON.stringify(h.log.map(e => [e.first, e.last, e.now, e.dst]));
+    if (sig !== heardSig) {
+      heardSig = sig;
+      const tb = $("#heard-table tbody"); tb.innerHTML = "";
+      h.log.forEach(e => tb.append(el("tr", {class: e.now ? "now" : ""},
+        el("td", {class: "t", text: hhmm(e.first)}), el("td", {class: "m", text: MODE_NAME[e.mode] || e.mode}),
+        el("td", {class: "c", text: e.call || e.src}), el("td", {text: e.name || ""}), el("td", {text: e.location || ""}),
+        el("td", {class: "m", text: e.id || ""}), el("td", {class: "m", text: e.dst || ""}), el("td", {class: "m", text: e.via}),
+        el("td", {class: "m", text: e.seconds.toFixed(0)}))));
+      if (!h.log.length) tb.append(el("tr", {}, el("td", {colspan: "9", class: "t", text: "No stations heard yet."})));
+    }
+    const db = h.db;
+    if (db) {
+      const kv = $("#db-kv"); kv.innerHTML = "";
+      const c = db.counts || {};
+      kv.append(el("div", {text: "DMR users"}), el("div", {class: "mono", text: (c.dmr || 0).toLocaleString()}),
+                el("div", {text: "NXDN users"}), el("div", {class: "mono", text: (c.nxdn || 0).toLocaleString()}),
+                el("div", {text: "Updated"}), el("div", {text: db.updated ? new Date(db.updated * 1000).toLocaleString() : "never"}),
+                el("div", {text: "Source"}), el("div", {class: "mono", text: db.sources.dmr || "-"}));
+      $("#db-update").disabled = db.running;
+      $("#db-state").textContent = db.running ? `${db.message}${db.bytes ? " (" + (db.bytes / 1e6).toFixed(1) + " MB)" : ""}` : (db.message || "");
+    } else $("#db-state").textContent = "User database not available on this FlexDV.";
+  } catch (e) { /* next poll */ }
+}
+$("#db-update").onclick = async () => { $("#db-update").disabled = true; $("#db-state").textContent = "starting...";
+  await fetch("/api/userdb/update", {method: "POST"}); pollHeard(); };
+$("#heard-clear").onclick = async () => { await fetch("/api/heard/clear", {method: "POST"}); heardSig = ""; pollHeard(); };
+setInterval(pollHeard, 1000);
+
+(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); loadLog(); pollHeard(); })();
 window.onbeforeunload = () => dirty ? "Unsaved changes" : undefined;
 </script>
 </body>

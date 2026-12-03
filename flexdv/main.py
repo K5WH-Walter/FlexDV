@@ -117,6 +117,17 @@ class App:
         self.ctx.net = NetworkManager(self.ctx)
         from .net.lists import Lists
         self.ctx.lists = Lists(Path(config.path).with_name("flexdv-lists.json"))
+        from .heardlog import HeardLog
+        from .userdb import UserDb
+        try:
+            self.userdb = UserDb(Path(config.path).with_name("flexdv-users.sqlite"),
+                                 autostart=os.environ.get("FLEXDV_NO_USERDB_UPDATE") != "1")
+        except Exception as e:                 # never stop the waveform over the contact list
+            log.warning("user database unavailable (%s); names and locations will not be shown", e)
+            self.userdb = None
+        self.ctx.heard = HeardLog(self.userdb, Path(config.path).with_name("flexdv-heard.json"))
+        if self.userdb is not None:
+            self.userdb.on_updated = self.ctx.heard.relookup
         self.engines = self._engines()
         self.waveform: Waveform | None = None
         self.last_capture: bytes = b""

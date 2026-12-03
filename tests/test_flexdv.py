@@ -1,4 +1,6 @@
 import asyncio
+import os
+os.environ.setdefault("FLEXDV_NO_USERDB_UPDATE", "1")   # no downloads from the tests
 import hashlib
 import os
 import socket
@@ -2120,3 +2122,121 @@ def test_brandmeister_refusal_backs_off(cfg, caplog):
         bm.datagram_received(b"RPTACK\x01\x02\x03\x04", None)
         bm.datagram_received(b"MSTNAK" + (310600101).to_bytes(4, "big"), None)
     assert bm.state == "refused" and "the password (RPTK)" in caplog.text and "SSID" in caplog.text
+
+
+# ---------------- stations heard + RadioID user database ----------------
+RADIOID_CSV = """RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY
+3214094,K5WH,Walter,Holmes,Houston,Texas,United States
+3106001,W1AW,Hiram,Maxim,Newington,Connecticut,United States
+2340001,G0ABC,Jo,,London,England,United Kingdom
+"""
+ANYTONE_CSV = """"No.","Radio ID","Callsign","Name","City","State","Country","Remarks","Call Type","Call Alert"
+"1","3214094","K5WH","Walter Holmes","Houston","Texas","United States","","Private Call","None"
+""" + "".join(f'"{i}","{3100000 + i}","N{i}X","Op {i}","Town","State","United States","","Private Call","None"\n'
+              for i in range(2, 150))
+
+
+def test_userdb_reads_both_csv_layouts_and_looks_up():
+    import io
+    from flexdv.userdb import UserDb, load_rows_for_test, parse_rows
+    rows = list(parse_rows(io.StringIO(ANYTONE_CSV)))
+    assert rows[0] == (3214094, "K5WH", "Walter Holmes", "Houston, Texas, United States")
+    db = UserDb(None, autostart=False)
+    load_rows_for_test(db, "dmr", RADIOID_CSV)
+    load_rows_for_test(db, "nxdn", "RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n3214,K5WH,Walter,Holmes,Houston,Texas,United States\n")
+    assert db.lookup("DMR", "3214094") == {"call": "K5WH", "name": "Walter Holmes",
+                                           "location": "Houston, Texas, United States", "id": "3214094"}
+    assert db.lookup("NXDN", "3214")["name"] == "Walter Holmes"
+    assert db.lookup("NXDN", "9999") == {"call": "", "name": "", "location": "", "id": "9999"}
+    assert db.lookup("DSTR", "K5WH    /ID51")["name"] == "Walter Holmes"          # by callsign
+    assert db.lookup("M17", "G0ABC-1")["location"] == "London, England, United Kingdom"
+    assert db.lookup("YSF", "N0CALL")["call"] == "N0CALL" and db.lookup("YSF", "N0CALL")["name"] == ""
+
+
+def test_userdb_update_falls_back_to_the_mirror(tmp_path):
+    from flexdv.userdb import UserDb
+    tried = []
+
+    def fetch(url, progress=None):
+        tried.append(url)
+        if "CraigHead" not in url:
+            raise OSError("403")
+        p = tmp_path / "dl.csv"
+        p.write_text(ANYTONE_CSV)
+        if progress:
+            progress(len(ANYTONE_CSV))
+        return str(p)
+    db = UserDb(tmp_path / "u.sqlite", fetch=fetch, autostart=False)
+    assert db.age_s() == float("inf")
+    db.update()
+    st = db.status()
+    assert st["counts"] == {"dmr": 149} and "CraigHead" in st["sources"]["dmr"] and not st["running"]
+    assert db.age_s() < 5 and db.lookup("DMR", "3100002")["call"] == "N2X"
+    again = UserDb(tmp_path / "u.sqlite", fetch=fetch, autostart=False)      # kept on disk
+    assert again.lookup("DMR", "3214094")["name"] == "Walter Holmes"
+
+
+def test_heard_log_merges_an_over_and_looks_up_names(tmp_path):
+    import time as _t
+    from flexdv.heardlog import HeardLog
+    from flexdv.userdb import UserDb, load_rows_for_test
+    db = UserDb(None, autostart=False)
+    load_rows_for_test(db, "dmr", RADIOID_CSV)
+    h = HeardLog(db, tmp_path / "heard.json")
+    h.heard("DMR", "3214094", "TG 91", "RF")
+    h.heard("DMR", "3214094", "TG 91", "RF")                  # header then embedded LC: one entry
+    h.touch("DMR")
+    h.heard("DSTR", "W1AW    /ID51", "CQCQCQ", "RF")
+    h.heard("DMR", "2340001", "TG 235", "Net")                # a different station: new entry
+    d = h.describe()
+    assert [e["call"] for e in d["log"]] == ["G0ABC", "W1AW", "K5WH"]
+    assert d["log"][2]["name"] == "Walter Holmes" and d["log"][2]["id"] == "3214094"
+    assert d["log"][0]["via"] == "Net" and len(d["now"]) == 3
+    h.clear()
+    assert h.describe()["log"] == []
+
+
+def test_engines_feed_the_heard_log(cfg):
+    from flexdv.heardlog import HeardLog
+    from flexdv.userdb import UserDb, load_rows_for_test
+    db = UserDb(None, autostart=False)
+    load_rows_for_test(db, "dmr", RADIOID_CSV)
+    cfg.update({"station": {"dmr_id": 3214094}, "dmr": {"rf": {"talkgroup": 91}}})
+    bb = _dmr_air(cfg, 30)
+    import numpy as np
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dmr import DmrEngine
+    ctx = WaveformContext(cfg)
+    ctx.ambe, ctx.heard = _FakeDmrAmbe(), HeardLog(db)
+    rx = DmrEngine(ctx)
+    y = np.real(FmSubcarrier(fc=5150.0, hz_per_unit=1296.0, amp=0.5).modulate_iq(bb)).astype(np.float32)
+    y = np.concatenate([np.zeros(3000, np.float32), y, np.zeros(8000, np.float32)])
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    log_ = ctx.heard.describe()["log"]
+    assert len(log_) == 1 and log_[0]["call"] == "K5WH" and log_[0]["name"] == "Walter Holmes"
+    assert log_[0]["dst"] == "TG 91" and log_[0]["via"] == "RF"
+
+
+def test_web_heard_endpoint(cfg):
+    from flexdv.web.server import WebServer
+    from flexdv.main import App
+    from flexdv.userdb import load_rows_for_test
+    import json as _json
+    app = App(cfg)
+    load_rows_for_test(app.userdb, "dmr", RADIOID_CSV)
+    app.ctx.heard.heard("DMR", "3214094", "TG 91", "RF")
+    out = {}
+
+    async def go():
+        ws = WebServer(app, host="127.0.0.1", port=0)
+        await ws.start()
+        port = ws._srv.sockets[0].getsockname()[1]
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"GET /api/heard HTTP/1.1\r\nHost: x\r\n\r\n")
+        await w.drain()
+        out["h"] = _json.loads((await r.read()).split(b"\r\n\r\n", 1)[1])
+        ws._srv.close()
+    asyncio.run(go())
+    assert out["h"]["now"][0]["name"] == "Walter Holmes" and out["h"]["db"]["counts"]["dmr"] == 3

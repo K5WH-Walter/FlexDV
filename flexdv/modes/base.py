@@ -322,6 +322,8 @@ class ModeEngine:
         pcm = self._gate(np.asarray(pcm8k, dtype=np.float32))
         if self.capture_out is not None:
             self.capture_out.append(pcm * gain)
+        if getattr(self.ctx, "heard", None) is not None:
+            self.ctx.heard.touch(self.short)
         self.speaker.write(self._interp(pcm) * gain)
 
     def heard(self, src: str, dst: str = "", quality: float | None = None) -> None:
@@ -329,6 +331,11 @@ class ModeEngine:
             log.info("%s heard %s -> %s", self.short, src, dst)
         self.status.last_heard, self.status.last_heard_dest = src, dst
         self.status.last_heard_time = time.time()
+        if getattr(self.ctx, "heard", None) is not None:
+            try:
+                self.ctx.heard.heard(self.short, src, dst, "Net" if self.network_mode else "RF")
+            except Exception:
+                log.exception("heard log")
         if quality is not None:
             self.status.signal_quality = quality
 

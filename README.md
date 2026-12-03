@@ -178,6 +178,11 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network transmit is next.
 - **D-STAR REF (DPlus) and DCS** network protocols.
 
+- **Heard tab** (v0.10.0): every station received, in every mode, RF and network, with
+  callsign, name and location from RadioID's user database (`userdb.py`, SQLite next to the
+  config, about 320,000 DMR users; updates weekly or on demand, falls back to a daily GitHub
+  mirror when radioid.net can't be reached).
+
 The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
 
 ## Layout
