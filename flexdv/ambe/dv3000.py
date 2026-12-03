@@ -37,8 +37,9 @@ PROFILES = {
     # Fusion DN / NXDN: AMBE+2 2450 without DVSI FEC (the mode applies its own) = 49 bits.
     # v0.5.0 used rate index 33, which on K5WH's ThumbDV gave no Fusion audio either
     # way; each candidate is now checked by encoding a test frame (see set_profile).
-    "YSF": {"ratet_try": [34, 33], "ratep_try": [bytes.fromhex("0558 086B 1030 0000 0000 0190")], "bits": 49},
-    "NXDN": {"ratet_try": [34, 33], "ratep_try": [bytes.fromhex("0558 086B 1030 0000 0000 0190")], "bits": 49},
+    # First choice: DroidStar's AMBE3000_2450_0000 rate words (proven with ThumbDVs on Fusion).
+    "YSF": {"ratep_first": [bytes.fromhex("0431 0754 0000 0000 0000 7031")], "ratet_try": [34], "bits": 49},
+    "NXDN": {"ratep_first": [bytes.fromhex("0431 0754 0000 0000 0000 7031")], "ratet_try": [34], "bits": 49},
 }
 
 SERIAL_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*", "/dev/serial/by-id/*")
@@ -335,8 +336,8 @@ class DV3000:
                 self._ctrl(bytes([F_INIT, 0x07]))      # init encoder + decoder
             else:
                 # try each candidate until the stick really produces the frame size we need
-                tries = [("rate index %d" % t, bytes([F_RATET, t])) for t in prof.get("ratet_try", [])]
-                tries += [("rate words %s" % w.hex(" ", 2), bytes([F_RATEP]) + w) for w in prof.get("ratep_try", [])]
+                tries = [("rate words %s" % w.hex(" ", 2), bytes([F_RATEP]) + w) for w in prof.get("ratep_first", [])]
+                tries += [("rate index %d" % t, bytes([F_RATET, t])) for t in prof.get("ratet_try", [])]
                 got = []
                 for label, cmd in tries:
                     self._ctrl(cmd)

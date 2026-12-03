@@ -296,12 +296,26 @@ def _vch_decode(soft104: np.ndarray) -> np.ndarray:
     return np.concatenate([(trip > 0), (v[81:103] > 0)]).astype(np.uint8)
 
 
+# The DVSI chip's 49-bit (2450 bps, no FEC) frame is a permutation of the order
+# Fusion carries (12 + 12 + 25 bits): Fusion bit k = DVSI bit DVSI_ORDER[k].
+# From DroidStar's ysf.cpp (dvsi_interleave, Doug McLain AD8DP, GPL-3), which plays
+# Fusion through ThumbDVs.  v0.5.1 used the identity: garbled audio both ways.
+DVSI_ORDER = np.array([
+    0, 3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 41, 43, 45, 47,
+    1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40, 42, 44, 46, 48,
+    2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35, 38])
+
+
 def ambe49_to_bits(ambe7: bytes) -> np.ndarray:
-    return bits_msb(ambe7)[:49]
+    """DVSI 7-byte frame -> the 49 bits in Fusion order."""
+    return bits_msb(ambe7)[:49][DVSI_ORDER]
 
 
 def bits_to_ambe49(bits: np.ndarray) -> bytes:
-    return bytes_msb(np.concatenate([bits, np.zeros(7, dtype=np.uint8)]))
+    """49 bits in Fusion order -> DVSI 7-byte frame."""
+    d = np.zeros(56, dtype=np.uint8)
+    d[DVSI_ORDER] = np.asarray(bits, dtype=np.uint8)[:49]
+    return bytes_msb(d)
 
 
 def vd2_payload(dch10: bytes, ambe: list[bytes]) -> bytes:

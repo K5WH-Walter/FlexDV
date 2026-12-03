@@ -1169,3 +1169,15 @@ def test_ysf_rate_is_checked_on_the_stick():
     dev.set_profile("YSF")
     assert dev.profile == "YSF" and "34" in dev.rate_note
     assert len(dev.encode(np.zeros(160))) == 7                  # 49 bits -> 7 bytes
+
+
+def test_ysf_dvsi_bit_order_is_droidstars():
+    """v0.5.1 fed the stick's 49 bits straight into Fusion order: garbled both ways."""
+    import numpy as np
+    from flexdv.modes import ysflib as Y
+    for dvsi_bit, fusion_bit in ((0, 0), (3, 1), (1, 18), (2, 36), (48, 35), (38, 48)):
+        d = np.zeros(56, dtype=np.uint8)
+        d[dvsi_bit] = 1
+        u = Y.ambe49_to_bits(Y.bytes_msb(d))
+        assert list(np.flatnonzero(u)) == [fusion_bit], (dvsi_bit, np.flatnonzero(u))
+        assert Y.bits_to_ambe49(u) == Y.bytes_msb(d)
