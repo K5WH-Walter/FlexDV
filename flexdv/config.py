@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Any] = {
         "tx_invert": False,
         "daxiq_channel": 4,        # DAX IQ channel FlexDV may use for receive
         "daxiq_rate": 48,          # kSPS
+        "held_rfpower": "",        # RF power to give back after network operation (survives restarts)
         "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
         "tx_test_level": 0.5,
     },

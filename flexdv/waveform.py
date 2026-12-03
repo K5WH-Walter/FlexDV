@@ -335,8 +335,7 @@ class Waveform:
             eng.activate()
             log.info("slice %s now %s (%s operation)", sid, mode, "network" if eng.network_mode else "RF")
             asyncio.ensure_future(self._mode_setup(sid, eng))
-            if eng.network_mode:
-                asyncio.ensure_future(self._hold_rfpower())
+            asyncio.ensure_future(self.apply_operation())
             if self.ctx.net:
                 self.ctx.net.mode_selected(mode, eng)
 
@@ -620,16 +619,40 @@ class Waveform:
                 eng.rx_resumed()
 
     # ---- network-only operation keeps the transmitter quiet ----------
+    async def apply_operation(self) -> None:
+        """Network operation holds the transmitter at 0 W; RF operation gives the power back.
+        Called on mode select and after every Save (v0.8/0.9 only restored on a slice mode
+        change, and lost the saved power across a restart: the Flex stayed at 0 W)."""
+        eng = self.engines.get(self.active_mode) if self.active_mode else None
+        if eng is not None and eng.network_mode:
+            await self._hold_rfpower()
+        else:
+            await self._restore_rfpower()
+
     async def _hold_rfpower(self) -> None:
         if self._saved_rfpower is None:
-            self._saved_rfpower = self._last_rfpower
+            held = str(self.ctx.config.get("radio", "held_rfpower", default="") or "")
+            # after a restart the radio reports the 0 W we set; the real setting was saved
+            self._saved_rfpower = held or self._last_rfpower
+            if self._saved_rfpower and self._saved_rfpower not in ("0", "0.0") and not held:
+                self.ctx.config.update({"radio": {"held_rfpower": self._saved_rfpower}})
             await self.api.command("transmit set rfpower=0")
+            log.info("network operation: RF power held at 0 W (was %s)", self._saved_rfpower or "?")
 
     async def _restore_rfpower(self) -> None:
-        if self._saved_rfpower is not None:
-            if self._saved_rfpower:
-                await self.api.command(f"transmit set rfpower={self._saved_rfpower}")
-            self._saved_rfpower = None
+        val = self._saved_rfpower
+        held = str(self.ctx.config.get("radio", "held_rfpower", default="") or "")
+        if val is None and not held:
+            return
+        val = held or val
+        self._saved_rfpower = None
+        if val and val not in ("0", "0.0"):
+            await self.api.command(f"transmit set rfpower={val}")
+            log.info("RF power restored to %s", val)
+        else:
+            log.warning("RF power was 0 before FlexDV held it; set the power in SmartSDR")
+        if held:
+            self.ctx.config.update({"radio": {"held_rfpower": ""}})
 
     def describe(self) -> dict:
         s = self.slices.get(self.active_slice) if self.active_slice is not None else None

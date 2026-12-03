@@ -2072,3 +2072,51 @@ def test_waveform_sets_and_restores_repeater_offset(cfg):
     radio = asyncio.run(go())
     assert "slice set 0 repeater_offset_dir=down fm_repeater_offset_freq=0.600000" in radio.commands
     assert "slice set 0 repeater_offset_dir=simplex fm_repeater_offset_freq=0.000000" in radio.commands
+
+
+def test_rf_power_comes_back_after_network_operation(cfg):
+    """K5WH: after network operation the Flex stayed at 0 W in RF operation (restore only
+    on a slice mode change, and the saved power was lost when FlexDV restarted)."""
+    from flexdv.modes.dmr import DmrEngine
+    cfg.update({"dmr": {"operation": "network"}})
+
+    async def session(switch_to_rf: bool):
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("transmit rfpower=0" if cfg.get("radio", "held_rfpower") else "transmit rfpower=75")
+        await asyncio.sleep(0.1)
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.510000 in_use=1")
+        await asyncio.sleep(0.3)
+        if switch_to_rf:
+            cfg.update({"dmr": {"operation": "rf"}})
+            await wf.apply_operation()                     # what Save does
+            await asyncio.sleep(0.1)
+        cmds = list(radio.commands)
+        return cmds
+    cmds = asyncio.run(session(False))
+    assert "transmit set rfpower=0" in cmds and cfg.get("radio", "held_rfpower") == "75"
+    cmds = asyncio.run(session(True))                       # restarted, then switched to RF
+    assert "transmit set rfpower=75" in cmds and cfg.get("radio", "held_rfpower") == ""
+
+
+def test_brandmeister_refusal_backs_off(cfg, caplog):
+    import logging
+    from flexdv.net.brandmeister import Brandmeister
+
+    class _T:
+        def __init__(self):
+            self.sent = []
+
+        def sendto(self, d, *a):
+            self.sent.append(d)
+    bm = Brandmeister("K5WH", 310600101, "pw", "127.0.0.1")
+    bm.transport = _T()
+    bm._login()
+    with caplog.at_level(logging.ERROR):
+        bm.datagram_received(b"RPTACK\x01\x02\x03\x04", None)
+        bm.datagram_received(b"MSTNAK" + (310600101).to_bytes(4, "big"), None)
+    assert bm.state == "refused" and "the password (RPTK)" in caplog.text and "SSID" in caplog.text

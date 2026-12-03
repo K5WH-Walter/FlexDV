@@ -75,6 +75,8 @@ class Brandmeister(asyncio.DatagramProtocol):
         self._stream = None
         self._loop = None
         self._seq = 0
+        self._refused = 0
+        self._refused_at = time.time()
         self._tx_stream = 0
         self.sent = 0
 
@@ -104,7 +106,12 @@ class Brandmeister(asyncio.DatagramProtocol):
                 if time.time() - self.last_pong > 30:
                     log.warning("%s server silent, logging in again", self.network)
                     self._login()
-            elif self.state in ("login", "auth", "config", "refused"):
+            elif self.state == "refused":
+                # don't hammer the server: once a minute after a refusal
+                if time.time() - self._refused_at > 60:
+                    self._refused_at = time.time()
+                    self._login()
+            elif self.state in ("login", "auth", "config"):
                 self._login()
 
     def datagram_received(self, data: bytes, addr) -> None:
@@ -122,13 +129,21 @@ class Brandmeister(asyncio.DatagramProtocol):
                                                  slots="4" if self.slot == 2 else "3"))
             elif self.state == "config":
                 self.state = "connected"
+                self._refused = 0
                 self.last_pong = time.time()
                 log.info("logged in to %s %s as %s/%d (timeslot %d)", self.network, self.host,
                          self.callsign, self.rid, self.slot)
         elif data.startswith(b"MSTNAK"):
+            step = {"login": "the ID (RPTL)", "auth": "the password (RPTK)", "config": "the configuration (RPTC)",
+                    "connected": "the session (logged out by the server)"}.get(self.state, self.state)
             self.state = "refused"
-            log.error("%s refused login (check the DMR ID and the %s hotspot security password)",
-                      self.network, self.network)
+            self._refused += 1
+            self._refused_at = time.time()
+            if self._refused == 1 or self._refused % 10 == 0:
+                log.error("%s refused the login at %s, hotspot ID %d (%d refusals). Check the %s hotspot "
+                          "security password. If another hotspot (Pi-Star, openSPOT) is logged in with the "
+                          "same DMR ID, set a different Hotspot SSID on the Station tab (e.g. 01). Trying "
+                          "again every 60 s.", self.network, step, self.rid, self._refused, self.network)
         elif data.startswith(b"MSTPONG"):
             self.last_pong = time.time()
         elif data.startswith(b"MSTCL"):
