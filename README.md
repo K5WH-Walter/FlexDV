@@ -24,7 +24,7 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 | Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
 |---|---|---|---|---|---|
 | **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
-| **DMR** | ✅ simplex | ✅ simplex | Phase 2 | ✅ Brandmeister | AMBE+2 on DVSI stick |
+| **DMR** | ✅ simplex | ✅ simplex | ✅ Brandmeister, TGIF | ✅ Brandmeister, TGIF | AMBE+2 on DVSI stick |
 | **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
 | **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
 | **NXDN 4800** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
@@ -161,8 +161,10 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   full LC with BPTC(196,96) and RS(12,9), EMB QR(16,7), embedded LC; byte-for-byte against
   compiled MMDVMHost), `modes/dmr.py` (MS-sourced bursts with MMDVM's DMO fill on transmit;
   sync search plus a 60 ms burst flywheel on receive, late entry from the embedded LC).
-  Repeaters and duplex hotspots (BS-sourced, slot timing from the CACH) and Brandmeister
-  network transmit are next.
+  Repeaters and duplex hotspots (BS-sourced, slot timing from the CACH) are next.
+- **DMR networks** (v0.8.0): Brandmeister and TGIF over the MMDVM "Homebrew" protocol, transmit
+  and receive. Server and talkgroup pulldowns come from each network's published list
+  (`net/lists.py`), cached on disk, with a built-in copy for when there is no internet.
 - **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
   byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
   VW (full-rate) mode and network transmit are next.

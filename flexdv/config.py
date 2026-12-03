@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-SECRET_KEYS = {("dmr", "network", "password")}
+SECRET_KEYS = {("dmr", "network", "password"), ("dmr", "network", "tgif_password")}
 
 CONFIG_VERSION = 2
 
@@ -81,16 +81,16 @@ DEFAULTS: dict[str, Any] = {
             {"id": 9990, "name": "Parrot (private)"},
         ],
         "network": {
-            "master": "3102.master.brandmeister.network",
+            "network": "brandmeister",   # brandmeister | tgif
+            "master": "3102",            # Brandmeister master ID (address from Brandmeister's list)
             "port": 62031,
-            "password": "",        # Brandmeister hotspot security password
+            "password": "",              # Brandmeister hotspot security password (one for all masters)
+            "tgif_server": "tgif.network",
+            "tgif_password": "",         # TGIF hotspot security key (blank = legacy "passw0rd")
+            "talkgroup": 91,             # talkgroup (or ID for a private call) to talk on
+            "call_type": "group",        # group | private
+            "timeslot": 2,               # 2 = simplex hotspot login; 1 = duplex login, TS1 only
             "static_talkgroups": [],
-            "masters": [
-                "3101.master.brandmeister.network",
-                "3102.master.brandmeister.network",
-                "3103.master.brandmeister.network",
-                "3104.master.brandmeister.network",
-            ],
         },
     },
     "dstar": {
@@ -209,6 +209,11 @@ class Config:
             with open(self.path) as f:
                 saved = json.load(f)
             self._data = _deep_merge(DEFAULTS, saved)
+            net = self._data["dmr"]["network"]
+            m = str(net.get("master", ""))
+            if m.endswith("master.brandmeister.network") and m.split(".")[0].isdigit():
+                net["master"] = m.split(".")[0]       # v0.7 and earlier saved the host name
+            net.pop("masters", None)
             if int(saved.get("config_version", 1)) < 2:
                 # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
                 # data on the FLEX-8000, so move to the waveform stream once.
@@ -294,6 +299,13 @@ def validate(c: dict) -> list[str]:
         errs.append("DMR timeslot must be 1 or 2.")
     if "talkgroup" in rf and not (1 <= int(rf["talkgroup"]) <= 16_777_215):
         errs.append("DMR talkgroup out of range.")
+    net = c.get("dmr", {}).get("network", {})
+    if "timeslot" in net and int(net["timeslot"]) not in (1, 2):
+        errs.append("DMR network timeslot must be 1 or 2.")
+    if "talkgroup" in net and not (1 <= int(net["talkgroup"]) <= 16_777_215):
+        errs.append("DMR network talkgroup out of range.")
+    if "network" in net and net["network"] not in ("brandmeister", "tgif"):
+        errs.append("DMR network must be Brandmeister or TGIF.")
     m = c.get("m17", {}).get("rf", {})
     if "can" in m and not (0 <= int(m["can"]) <= 15):
         errs.append("M17 CAN must be 0-15.")

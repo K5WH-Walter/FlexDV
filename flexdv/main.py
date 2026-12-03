@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import socket
+from pathlib import Path
 
 from . import __version__
 from .ambe.manager import AmbeManager
@@ -114,6 +115,8 @@ class App:
         self.ctx = WaveformContext(config)
         self.ctx.ambe = AmbeManager(config)
         self.ctx.net = NetworkManager(self.ctx)
+        from .net.lists import Lists
+        self.ctx.lists = Lists(Path(config.path).with_name("flexdv-lists.json"))
         self.engines = self._engines()
         self.waveform: Waveform | None = None
         self.last_capture: bytes = b""

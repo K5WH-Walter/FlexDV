@@ -1625,3 +1625,233 @@ def test_waveform_dmr_mode_select_sets_up_slice(cfg):
     radio = asyncio.run(go())
     assert any("mode=DMR" in c and "underlying_mode=DIGU" in c for c in radio.commands)
     assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
+
+
+# ---------------- DMR networks: server / talkgroup lists, Brandmeister and TGIF login + transmit ----------------
+def _fake_lists(tmp_path=None, fail=False):
+    from flexdv.net.lists import Lists
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if fail:
+            raise OSError("no internet")
+        if url.endswith("/master"):
+            return [{"id": 3102, "country": "US", "address": "10.0.0.2"}, {"id": 2341, "country": "GB", "address": "10.0.0.3"},
+                    {"id": 9999, "country": "XX"}]
+        if url.endswith("/talkgroup"):
+            return {"91": "World-wide", "3148": "Texas", "x": "junk", "93": "North  America\r\n"}
+        return [{"network": "TGIF", "id": "31665", "name": "TGIF  hub "}, {"network": "TGIF", "id": "bad"}]
+    lists = Lists(tmp_path / "lists.json" if tmp_path else None, fetch=fetch, autostart=False)
+    return lists, calls
+
+
+def test_lists_builtin_then_live_and_cached(tmp_path):
+    from flexdv.net.lists import Lists
+    lists, calls = _fake_lists(tmp_path)
+    d = lists.dmr("brandmeister")
+    assert d["servers_source"] == "built-in" and len(d["servers"]) == 40 and d["talkgroups_source"] == "built-in"
+    assert {"id": "3102", "label": "3102 - United States", "address": "74.91.114.19", "country": "US"} in d["servers"]
+    assert lists.refresh("bm_masters") and lists.refresh("bm_tgs") and lists.refresh("tgif_tgs")
+    d = lists.dmr("brandmeister")
+    assert [s["id"] for s in d["servers"]] == ["2341", "3102"] and d["servers_source"] == "live"
+    assert d["talkgroups"] == [{"id": 91, "name": "World-wide"}, {"id": 93, "name": "North America"},
+                               {"id": 3148, "name": "Texas"}]
+    t = lists.dmr("tgif")
+    assert t["talkgroups"] == [{"id": 31665, "name": "TGIF hub"}] and t["servers"][0]["id"] == "tgif.network"
+    again = Lists(tmp_path / "lists.json", fetch=lambda u: 1 / 0, autostart=False)   # cache survives a restart
+    assert again.dmr("brandmeister")["servers_source"] == "live"
+    assert not again.refresh("bm_tgs") and again.dmr("brandmeister")["talkgroups"][0]["name"] == "World-wide"
+
+
+def test_lists_server_address():
+    lists, _ = _fake_lists(fail=True)
+    assert lists.server_address("brandmeister", "3102") == "74.91.114.19"
+    assert lists.server_address("brandmeister", "3102.master.brandmeister.network") == "74.91.114.19"
+    assert lists.server_address("brandmeister", "44.1.2.3") == "44.1.2.3"          # typed in
+    assert lists.server_address("tgif", "") == "tgif.network"
+    assert lists.server_address("tgif", "prime.tgif.network") == "prime.tgif.network"
+
+
+def test_config_migrates_old_master_host_name(tmp_path):
+    import json
+    from flexdv.config import Config
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"dmr": {"network": {"master": "3103.master.brandmeister.network",
+                                                 "masters": ["a"], "password": "pw"}}}))
+    c = Config(p)
+    assert c.get("dmr", "network", "master") == "3103" and "masters" not in c.get("dmr", "network")
+    pub = c.public()["dmr"]["network"]
+    assert pub["password"] == "" and pub["password_set"] and pub["tgif_password"] == "" and not pub["tgif_password_set"]
+    c.update({"dmr": {"network": {"tgif_password": "key1", "password": ""}}})          # blank keeps the old one
+    assert c.get("dmr", "network", "password") == "pw" and c.get("dmr", "network", "tgif_password") == "key1"
+    assert c.update({"dmr": {"network": {"timeslot": 3}}})
+
+
+class _FakeMaster(asyncio.DatagramProtocol):
+    """Enough of a Brandmeister/TGIF master: salted SHA-256 login, pong, records DMRD."""
+
+    def __init__(self, password):
+        self.pw, self.salt = password.encode(), bytes.fromhex("01020304")
+        self.packets, self.rptc, self.peer, self.transport = [], b"", None, None
+
+    def connection_made(self, t):
+        self.transport = t
+
+    def datagram_received(self, d, addr):
+        import hashlib
+        self.peer = addr
+        if d.startswith(b"RPTL"):
+            self.transport.sendto(b"RPTACK" + self.salt, addr)
+        elif d.startswith(b"RPTK"):
+            ok = d[8:40] == hashlib.sha256(self.salt + self.pw).digest()
+            self.transport.sendto(b"RPTACK" + d[4:8] if ok else b"MSTNAK" + d[4:8], addr)
+        elif d.startswith(b"RPTC"):
+            self.rptc = d
+            self.transport.sendto(b"RPTACK" + d[4:8], addr)
+        elif d.startswith(b"RPTPING"):
+            self.transport.sendto(b"MSTPONG" + d[7:11], addr)
+        elif d.startswith(b"DMRD"):
+            self.packets.append(d)
+
+
+def _net_engine(cfg, network, password, master_pw, slot=2):
+    """Log a DMR engine in to a fake master over UDP on localhost; returns (engine, master, run)."""
+    from flexdv.modes.dmr import DmrEngine
+    from flexdv.net.manager import NetworkManager
+    lists, _ = _fake_lists(fail=True)
+    out = {}
+
+    async def go(body):
+        loop = asyncio.get_running_loop()
+        tr, master = await loop.create_datagram_endpoint(lambda: _FakeMaster(master_pw), local_addr=("127.0.0.1", 0))
+        port = tr.get_extra_info("sockname")[1]
+        server = {"network": network, "port": port, "timeslot": slot, "talkgroup": 3148,
+                  ("tgif_server" if network == "tgif" else "master"): "127.0.0.1",
+                  ("tgif_password" if network == "tgif" else "password"): password}
+        cfg.update({"station": {"dmr_id": 3106001, "dmr_ssid": 1}, "dmr": {"operation": "network", "network": server}})
+        ctx = WaveformContext(cfg)
+        ctx.ambe, ctx.lists = _FakeDmrAmbe(), lists
+        ctx.net = NetworkManager(ctx)
+        eng = DmrEngine(ctx)
+        ctx.net.mode_selected("DMR", eng)
+        for _ in range(50):
+            await asyncio.sleep(0.02)
+            if ctx.net.active and ctx.net.active.state in ("connected", "refused"):
+                break
+        out["state"] = ctx.net.active.state
+        await body(eng, master, ctx)
+        await ctx.net.active.stop()
+        tr.close()
+    return out, go
+
+
+def test_dmr_network_transmit_brandmeister(cfg):
+    import numpy as np
+    from flexdv.modes import dmrlib as D
+    got = {}
+
+    async def body(eng, master, ctx):
+        loop = asyncio.get_running_loop()
+
+        def talk():
+            eng.start_tx()
+            for _ in range(13):                       # 4 bursts + 1 frame
+                eng.encode_voice(np.zeros(160, np.float32))
+            eng.end_tx()
+        await loop.run_in_executor(None, talk)
+        await asyncio.sleep(0.2)
+        got["pk"], got["rptc"], got["detail"] = list(master.packets), master.rptc, eng.status.detail
+    out, go = _net_engine(cfg, "brandmeister", "secret", "secret")
+    asyncio.run(go(body))
+    assert out["state"] == "connected"
+    rptc = got["rptc"]
+    assert rptc[4:8] == (310600101).to_bytes(4, "big") and rptc[8:16].strip() == b"K5WH" and rptc[97:98] == b"4"
+    pk = got["pk"]
+    assert len(pk) == 2 + 5 + 2 and all(len(p) == 55 for p in pk)
+    assert all(p[5:8] == (3106001).to_bytes(3, "big") and p[8:11] == (3148).to_bytes(3, "big") for p in pk)
+    assert all(p[11:15] == (310600101).to_bytes(4, "big") for p in pk)
+    assert [p[15] for p in pk] == [0xA1, 0xA1, 0x90, 0x81, 0x82, 0x83, 0x84, 0xA2, 0xA2]   # TS2, group
+    assert [p[4] for p in pk] == list(range(9)) and len({p[16:20] for p in pk}) == 1
+    lc, _ = D.full_lc_decode(D.bits_msb(pk[0][20:53]), D.DT_VOICE_LC_HEADER)
+    assert lc == D.LC(src=3106001, dst=3148)
+    assert D.voice_ambe(D.bits_msb(pk[2][20:53])) == [_FakeDmrDev.frame(i) for i in (1, 2, 3)]
+    assert D.voice_ambe(D.bits_msb(pk[6][20:53]))[:1] == [_FakeDmrDev.frame(13)]
+    assert "Brandmeister" in got["detail"]
+
+
+def test_dmr_network_tgif_login_and_slot1(cfg):
+    import numpy as np
+    got = {}
+
+    async def body(eng, master, ctx):
+        await asyncio.get_running_loop().run_in_executor(None, lambda: (eng.start_tx(), [eng.encode_voice(
+            np.zeros(160, np.float32)) for _ in range(3)], eng.end_tx()))
+        await asyncio.sleep(0.2)
+        got["pk"], got["rptc"], got["desc"] = list(master.packets), master.rptc, ctx.net.describe()
+    out, go = _net_engine(cfg, "tgif", "", "passw0rd", slot=1)     # blank key = legacy password
+    asyncio.run(go(body))
+    assert out["state"] == "connected" and got["rptc"][97:98] == b"3"
+    assert got["pk"] and all(p[15] & 0x80 == 0 for p in got["pk"])                  # timeslot 1
+    assert got["desc"]["network"] == "TGIF"
+
+
+def test_dmr_network_wrong_password_and_no_login(cfg):
+    import numpy as np
+    got = {}
+
+    async def body(eng, master, ctx):
+        await asyncio.get_running_loop().run_in_executor(None, lambda: (eng.start_tx(), eng.encode_voice(
+            np.zeros(160, np.float32)), eng.end_tx()))
+        got["pk"], got["detail"] = list(master.packets), eng.status.detail
+    out, go = _net_engine(cfg, "brandmeister", "wrong", "secret")
+    asyncio.run(go(body))
+    assert out["state"] == "refused" and got["pk"] == [] and "not logged in" in got["detail"]
+
+
+def test_dmr_network_receive_from_master(cfg):
+    from flexdv.modes import dmrlib as D
+    from flexdv.net.brandmeister import dmrd
+    got = {}
+
+    async def body(eng, master, ctx):
+        lc = D.LC(src=2340001, dst=91)
+        fr = D.embedded_lc_encode(lc)
+        sent = []
+        for n in range(6):
+            a = [_FakeDmrDev.frame(3 * n + k) for k in (1, 2, 3)]
+            sent += a
+            master.transport.sendto(dmrd(n, 2340001, 91, 1, 2, True, "sync" if n == 0 else "voice", n, 7,
+                                         D.voice_burst(a, n, 1, fr)), master.peer)
+        await asyncio.sleep(0.2)
+        while eng.background():
+            pass
+        got["sent"], got["dec"] = sent, list(ctx.ambe.dev.decoded)
+        got["heard"] = eng.status.last_heard
+    out, go = _net_engine(cfg, "brandmeister", "pw", "pw")
+    asyncio.run(go(body))
+    assert got["dec"] == got["sent"] and got["heard"] == "2340001"
+
+
+def test_web_lists_endpoint(cfg):
+    from flexdv.web.server import WebServer
+    from flexdv.main import App
+    import json as _json
+    app = App(cfg)
+    app.ctx.lists, _ = _fake_lists(fail=True)
+    out = {}
+
+    async def go():
+        ws = WebServer(app, host="127.0.0.1", port=0)
+        await ws.start()
+        port = ws._srv.sockets[0].getsockname()[1]
+        for net in ("brandmeister", "tgif"):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(f"GET /api/lists/dmr/{net} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+            await w.drain()
+            data = await r.read()
+            out[net] = _json.loads(data.split(b"\r\n\r\n", 1)[1])
+            w.close()
+        ws._srv.close()
+    asyncio.run(go())
+    assert len(out["brandmeister"]["servers"]) == 40 and out["tgif"]["talkgroups"][0]["id"] == 31665

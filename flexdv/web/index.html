@@ -141,30 +141,32 @@
         <label title="Deviation trim. 0 dB = 1944 Hz on the outer symbols.">TX level (dB)<input data-k="dmr.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="dmr.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
       </div>
-      <div class="quick" id="dmr-quick"></div>
     </div>
     <div data-show="dmr:network">
-      <p class="hint">The Flex logs in to Brandmeister as a hotspot. Use your Hotspot Security password from BrandMeister SelfCare, not your login password. The transmitter is held at 0 W while you talk to the network.</p>
+      <p class="hint">FlexDV logs in to the network as a hotspot under your DMR ID (Station tab). Use the network's hotspot security password, not your web login. Key up once on a talkgroup to link it, as on any hotspot. The transmitter is held at 0 W while you talk to the network.</p>
       <div class="grid">
-        <label>Brandmeister master<select data-k="dmr.network.master" id="bm-masters"></select></label>
-        <label>Port<input data-k="dmr.network.port" type="number"></label>
-        <label>Hotspot security password
-          <span class="pw"><input id="bm-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" id="bm-pw-show">show</button></span>
+        <label>Network<select data-k="dmr.network.network"><option value="brandmeister">Brandmeister</option><option value="tgif">TGIF</option></select></label>
+        <label data-net="brandmeister">Brandmeister master<select data-k="dmr.network.master" id="bm-masters"></select></label>
+        <label data-net="tgif">TGIF server<select data-k="dmr.network.tgif_server" id="tgif-servers"></select></label>
+        <label data-net="brandmeister" title="Set in Brandmeister SelfCare; one password works on every Brandmeister master.">Brandmeister hotspot security password
+          <span class="pw"><input id="bm-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" data-pw="bm-pw">show</button></span>
           <small id="bm-pw-state"></small></label>
-        <label>Talkgroup to talk on<input data-k="dmr.rf.talkgroup" type="number"></label>
+        <label data-net="tgif" title="From TGIF Self Care (security settings). Blank uses the legacy passw0rd, which some talkgroups (31665) refuse.">TGIF hotspot security key
+          <span class="pw"><input id="tgif-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" data-pw="tgif-pw">show</button></span>
+          <small id="tgif-pw-state"></small></label>
+        <label title="Type a number or part of a name to search the network's talkgroup list.">Talkgroup<input data-k="dmr.network.talkgroup" type="text" inputmode="numeric" list="dmr-tg-list" autocomplete="off"><small id="dmr-tg-name"></small></label>
+        <label>Call type<select data-k="dmr.network.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
+        <label title="2: logs in as a simplex hotspot (most common). 1: logs in as a duplex hotspot and uses timeslot 1 only.">Timeslot<select data-k="dmr.network.timeslot"><option value="2">2 (simplex hotspot)</option><option value="1">1 (duplex hotspot)</option></select></label>
       </div>
+      <datalist id="dmr-tg-list"></datalist>
+      <p class="hint" id="dmr-list-src"></p>
     </div>
+    <div class="quick" id="dmr-quick"></div>
   </div>
   <div class="card">
     <h2>Talkgroup quick picks</h2>
     <table><thead><tr><th>TG</th><th>Name</th><th></th></tr></thead><tbody id="tg-rows"></tbody></table>
     <button class="btn small" id="tg-add" type="button">+ add talkgroup</button>
-  </div>
-  <div class="card">
-    <h2>Brandmeister masters</h2>
-    <p class="hint">Host names offered in the master list above.</p>
-    <table><tbody id="bm-rows"></tbody></table>
-    <button class="btn small" id="bm-add" type="button">+ add master</button>
   </div>
 </section>
 
@@ -403,14 +405,14 @@ function bindInputs() {
     }
     if (inp.hasAttribute("data-letters") && !inp.options.length)
       "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach(c => inp.append(el("option", {value: c, text: c})));
-    if (inp.id === "bm-masters") { inp.innerHTML = "";
-      (cfg.dmr.network.masters || []).forEach(h => inp.append(el("option", {value: h, text: h}))); }
+    if (inp.id === "bm-masters" || inp.id === "tgif-servers") fillServers(inp);
     const v = get(cfg, k); inp.value = v === undefined ? "" : String(v);
     inp.onchange = () => { let val = inp.value;
       if (inp.type === "number") val = val === "" ? 0 : Number(val);
       if (val === "true" || val === "false") val = val === "true";
-      if (k === "dmr.rf.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
-      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup")) render(); };
+      if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
+      if (k === "dmr.network.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
+      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network") render(); };
   });
 }
 
@@ -438,14 +440,18 @@ function render() {
     .forEach(b => b.classList.toggle("active", cfg[seg.dataset.op].operation === b.dataset.v)));
   $$("[data-show]").forEach(d => { const [m, op] = d.dataset.show.split(":"); d.style.display = cfg[m].operation === op ? "" : "none"; });
   tableRows("tg-rows", cfg.dmr.talkgroups, [["id","number"],["name"]], render);
-  tableRows("bm-rows", cfg.dmr.network.masters, [[null]], render);
   tableRows("dstar-rows", cfg.dstar.reflectors, [["name"],["module"],["host"],["port","number"],["protocol",null,["dextra","dplus","dcs"]]], render);
   tableRows("ysf-rows", cfg.ysf.reflectors, [["name"],["host"],["port","number"]], render);
   tableRows("nxdn-rows", cfg.nxdn.reflectors, [["name"],["tg","number"],["host"],["port","number"]], render);
   tableRows("m17-rows", cfg.m17.reflectors, [["name"],["module"],["host"],["port","number"]], render);
   const q = $("#dmr-quick"); q.innerHTML = "";
-  cfg.dmr.talkgroups.forEach(t => q.append(el("button", {type: "button", class: "btn small" + (t.id == cfg.dmr.rf.talkgroup ? " sel" : ""),
-    text: `${t.id} ${t.name}`, on: {click: () => { cfg.dmr.rf.talkgroup = t.id; cfg.dmr.rf.call_type = t.name.toLowerCase().includes("private") ? "private" : "group"; touch(); render(); }}})));
+  const tgTarget = cfg.dmr.operation === "network" ? cfg.dmr.network : cfg.dmr.rf;
+  cfg.dmr.talkgroups.forEach(t => q.append(el("button", {type: "button", class: "btn small" + (t.id == tgTarget.talkgroup ? " sel" : ""),
+    text: `${t.id} ${t.name}`, on: {click: () => { tgTarget.talkgroup = t.id; tgTarget.call_type = t.name.toLowerCase().includes("private") ? "private" : "group"; touch(); render(); }}})));
+  const dnet = cfg.dmr.network.network || "brandmeister";
+  $$("[data-net]").forEach(e => e.style.display = e.dataset.net === dnet ? "" : "none");
+  loadLists(dnet);
+  showTgName();
   const u = $("#dstar-urcall"); u.innerHTML = "";
   const urs = ["CQCQCQ", "       U", "       I", "       E"].concat(cfg.dstar.reflectors.map(r => (r.name + r.module).padEnd(7) + "L"));
   urs.forEach(x => u.append(el("button", {type: "button", class: "btn small" + (x === cfg.dstar.rf.urcall ? " sel" : ""),
@@ -455,26 +461,69 @@ function render() {
     cb.onchange = () => { cfg.modes[m] = cb.checked; touch(); };
     me.append(el("label", {style: "flex-direction:row;align-items:center;gap:6px;color:var(--text)"}, cb, m)); });
   $("#bm-pw-state").textContent = cfg.dmr.network.password_set ? "A password is saved. Leave blank to keep it." : "No password saved yet.";
+  $("#tgif-pw-state").textContent = cfg.dmr.network.tgif_password_set ? "A key is saved. Leave blank to keep it." : "No key saved: the legacy passw0rd is used.";
   bindInputs();
 }
 
 $("#tg-add").onclick = () => { cfg.dmr.talkgroups.push({id: 0, name: ""}); touch(); render(); };
-$("#bm-add").onclick = () => { cfg.dmr.network.masters.push(""); touch(); render(); };
 $$("[data-add]").forEach(b => b.onclick = () => { const m = b.dataset.add;
   const blank = {dstar: {name: "", module: "A", host: "", port: 30001, protocol: "dextra"}, ysf: {name: "", host: "", port: 42000},
                  nxdn: {name: "", tg: 0, host: "", port: 41400}, m17: {name: "", module: "A", host: "", port: 17000}}[m];
   cfg[m].reflectors.push(blank); touch(); render(); });
-$("#bm-pw-show").onclick = () => { const p = $("#bm-pw"); p.type = p.type === "password" ? "text" : "password"; };
+$$("[data-pw]").forEach(b => b.onclick = () => { const p = $("#" + b.dataset.pw); p.type = p.type === "password" ? "text" : "password"; });
 $("#bm-pw").oninput = touch;
+$("#tgif-pw").oninput = touch;
+
+// ---- DMR network server and talkgroup lists (from each network's published list) ----
+var dmrLists = {}, dmrListsLoading = {};
+async function loadLists(net) {
+  if (dmrLists[net] || dmrListsLoading[net]) return;
+  dmrListsLoading[net] = true;
+  try {
+    dmrLists[net] = await (await fetch("/api/lists/dmr/" + net)).json();
+    fillServers($(net === "tgif" ? "#tgif-servers" : "#bm-masters"));
+    if ((cfg.dmr.network.network || "brandmeister") === net) { fillTalkgroups(net); showTgName(); }
+  } catch (e) { /* page still works with typed values */ }
+  dmrListsLoading[net] = false;
+}
+function fillServers(sel) {
+  const net = sel.id === "tgif-servers" ? "tgif" : "brandmeister";
+  const key = net === "tgif" ? "tgif_server" : "master";
+  const cur = String(cfg.dmr.network[key] ?? "");
+  const L = dmrLists[net];
+  sel.innerHTML = "";
+  const servers = L ? L.servers : [];
+  servers.forEach(s => sel.append(el("option", {value: s.id, text: s.label})));
+  if (cur && !servers.some(s => s.id === cur)) sel.append(el("option", {value: cur, text: cur}));
+  sel.value = cur;
+}
+function fillTalkgroups(net) {
+  const dl = $("#dmr-tg-list"), L = dmrLists[net];
+  if (!L || dl.dataset.net === net) return;
+  dl.innerHTML = ""; dl.dataset.net = net;
+  const frag = document.createDocumentFragment();
+  L.talkgroups.forEach(t => frag.append(el("option", {value: String(t.id), label: t.name ? `${t.id} ${t.name}` : String(t.id)})));
+  dl.append(frag);
+  const src = {live: "from the network's list", cached: "saved copy of the network's list", "built-in": "built-in short list (no internet yet)"};
+  $("#dmr-list-src").textContent = `${L.talkgroups.length} talkgroups, ${L.servers.length} servers (${src[L.talkgroups_source] || L.talkgroups_source}).`;
+}
+function showTgName() {
+  const net = cfg.dmr.network.network || "brandmeister", L = dmrLists[net], o = $("#dmr-tg-name");
+  if (!o) return;
+  fillTalkgroups(net);
+  const t = L && L.talkgroups.find(t => t.id === Number(cfg.dmr.network.talkgroup));
+  o.textContent = t ? t.name : "";
+}
 
 $("#save").onclick = async () => {
   const body = structuredClone(cfg);
   body.dmr.network.password = $("#bm-pw").value;   // blank keeps the stored one
-  delete body.dmr.network.password_set;
+  body.dmr.network.tgif_password = $("#tgif-pw").value;
+  delete body.dmr.network.password_set; delete body.dmr.network.tgif_password_set;
   const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const j = await r.json();
   if (!r.ok) return msg((j.errors || ["Save failed"]).join(" "), "err");
-  cfg = j.config; dirty = false; $("#bm-pw").value = ""; render(); msg("Saved. Network link refreshed.", "ok");
+  cfg = j.config; dirty = false; $("#bm-pw").value = ""; $("#tgif-pw").value = ""; render(); msg("Saved. Network link refreshed.", "ok");
 };
 
 $("#ambe-scan").onclick = async () => { $("#ambe-state").textContent = "searching...";

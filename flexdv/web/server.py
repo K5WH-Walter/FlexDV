@@ -2,6 +2,7 @@
 
 GET  /               the page
 GET  /api/config     configuration (hotspot password never sent back)
+GET  /api/lists/dmr/<brandmeister|tgif>  servers and talkgroups for the pulldowns
 POST /api/config     save changes, re-link the network
 GET  /api/status     live status: radio, active mode, last heard, AMBE, network
 POST /api/ambe/rescan  look for the AMBE stick again
@@ -89,6 +90,9 @@ class WebServer:
             return await self._send(w, 200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if method == "GET" and path == "/api/config":
             return await self._send(w, 200, app.config.public())
+        if method == "GET" and path in ("/api/lists/dmr/brandmeister", "/api/lists/dmr/tgif"):
+            lists = app.ctx.net.lists()
+            return await self._send(w, 200, lists.dmr(path.rsplit("/", 1)[1]))
         if method == "POST" and path == "/api/config":
             try:
                 data = json.loads(body or b"{}")

@@ -1,0 +1,210 @@
+"""Server and talkgroup lists for the pulldowns, fetched from each network's own
+published list (so they stay current for stations anywhere), cached on disk, with a
+built-in copy for when the computer running FlexDV has no internet.
+
+Brandmeister masters  https://api.brandmeister.network/v2/master     [{id, country, address}]
+Brandmeister TGs      https://api.brandmeister.network/v2/talkgroup  {"91": "World-wide", ...}
+TGIF TGs              http://tgif.network/tglist_json.php            [{network, id, name}]
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+log = logging.getLogger("flexdv.lists")
+
+REFRESH_S = 24 * 3600
+RETRY_S = 15 * 60
+TIMEOUT_S = 15
+
+BM_MASTER_URL = "https://api.brandmeister.network/v2/master"
+BM_TG_URL = "https://api.brandmeister.network/v2/talkgroup"
+TGIF_TG_URL = "http://tgif.network/tglist_json.php"
+
+# Brandmeister master list as published in Dec 2026 (all use UDP 62031)
+BM_MASTERS_BUILTIN = [
+    (2022, "GR", "185.4.134.95"), (2041, "NL", "44.137.42.20"), (2061, "BE", "194.146.121.130"),
+    (2081, "FR", "54.38.172.68"), (2082, "FR", "217.182.129.131"), (2141, "ES", "84.232.5.113"),
+    (2162, "HU", "185.187.75.192"), (2222, "IT", "31.14.134.183"), (2262, "RO", "94.176.6.38"),
+    (2282, "CH", "185.46.59.78"), (2302, "CZ", "80.250.21.206"), (2322, "AT", "62.171.130.35"),
+    (2341, "GB", "51.68.220.36"), (2382, "DK", "185.51.76.16"), (2402, "SE", "44.5.24.178"),
+    (2421, "NO", "80.89.46.242"), (2441, "FI", "85.188.1.107"), (2502, "RU", "44.32.144.132"),
+    (2503, "RU", "164.215.71.108"), (2602, "PL", "195.26.76.59"), (2621, "DE", "87.106.126.49"),
+    (2622, "DE", "178.238.234.72"), (2682, "PT", "193.137.237.12"), (2721, "IE", "44.155.254.5"),
+    (2841, "BG", "44.31.90.2"), (2931, "SI", "46.54.227.93"), (3021, "CA", "158.69.203.89"),
+    (3102, "US", "74.91.114.19"), (3103, "US", "74.91.118.251"), (3104, "US", "162.248.88.117"),
+    (3341, "MX", "72.1.241.232"), (4251, "IL", "31.154.7.7"), (4501, "KR", "211.60.41.188"),
+    (4602, "CN", "43.129.83.124"), (5021, "MY", "103.197.58.171"), (5051, "AU", "103.230.158.71"),
+    (5151, "PH", "120.89.61.77"), (6551, "ZA", "154.66.196.131"), (7242, "BR", "69.62.93.116"),
+    (7301, "CL", "170.239.84.17"),
+]
+TGIF_SERVERS = [{"id": "tgif.network", "label": "tgif.network (main)", "address": "tgif.network"},
+                {"id": "prime.tgif.network", "label": "prime.tgif.network", "address": "prime.tgif.network"}]
+
+# a few well-known groups so the list is never empty offline (the live lists replace these)
+BM_TG_BUILTIN = {"9": "Local", "91": "World-wide", "92": "Europe", "93": "North America",
+                 "3100": "USA - Nationwide", "9990": "Parrot (private call)"}
+TGIF_TG_BUILTIN = {"31665": "TGIF hub"}
+
+COUNTRY = {
+    "AR": "Argentina", "AT": "Austria", "AU": "Australia", "BE": "Belgium", "BG": "Bulgaria", "BR": "Brazil",
+    "CA": "Canada", "CH": "Switzerland", "CL": "Chile", "CN": "China", "CZ": "Czechia", "DE": "Germany",
+    "DK": "Denmark", "ES": "Spain", "FI": "Finland", "FR": "France", "GB": "United Kingdom", "GR": "Greece",
+    "HU": "Hungary", "IE": "Ireland", "IL": "Israel", "IT": "Italy", "JP": "Japan", "KR": "South Korea",
+    "MX": "Mexico", "MY": "Malaysia", "NL": "Netherlands", "NO": "Norway", "NZ": "New Zealand",
+    "PH": "Philippines", "PL": "Poland", "PT": "Portugal", "RO": "Romania", "RU": "Russia", "SE": "Sweden",
+    "SI": "Slovenia", "US": "United States", "ZA": "South Africa",
+}
+
+
+def _bm_master_entry(mid, country, address) -> dict:
+    name = COUNTRY.get(str(country).upper(), str(country).upper())
+    return {"id": str(mid), "label": f"{mid} - {name}", "address": str(address), "country": str(country).upper()}
+
+
+def _fetch_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "FlexDV (K5WH digital voice waveform)"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def parse_bm_masters(data) -> list[dict]:
+    out = []
+    for m in data:
+        try:
+            if m.get("address"):
+                out.append(_bm_master_entry(int(m["id"]), m.get("country", ""), m["address"]))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+    return sorted(out, key=lambda e: int(e["id"]))
+
+
+def parse_bm_talkgroups(data) -> dict[str, str]:
+    return {str(int(k)): " ".join(str(v).split()) for k, v in data.items() if str(k).isdigit()}
+
+
+def parse_tgif_talkgroups(data) -> dict[str, str]:
+    out = {}
+    for t in data:
+        try:
+            tid = str(int(str(t["id"]).strip()))
+        except (TypeError, ValueError, KeyError):
+            continue
+        out[tid] = " ".join(str(t.get("name", "")).split())
+    return out
+
+
+class Lists:
+    """Thread-safe cache; get() never blocks on the network (refreshes in the background)."""
+
+    SOURCES = {
+        "bm_masters": (BM_MASTER_URL, parse_bm_masters),
+        "bm_tgs": (BM_TG_URL, parse_bm_talkgroups),
+        "tgif_tgs": (TGIF_TG_URL, parse_tgif_talkgroups),
+    }
+
+    def __init__(self, cache_path: Path | None = None, fetch=_fetch_json, autostart: bool = True):
+        self.path = cache_path
+        self._fetch = fetch
+        self._lock = threading.Lock()
+        self._data: dict = {}
+        self._tried: dict[str, float] = {}
+        self._busy: set[str] = set()
+        self.autostart = autostart
+        if cache_path and cache_path.exists():
+            try:
+                self._data = json.loads(cache_path.read_text())
+            except (OSError, ValueError):
+                self._data = {}
+
+    def _builtin(self, key: str):
+        if key == "bm_masters":
+            return [_bm_master_entry(*m) for m in BM_MASTERS_BUILTIN]
+        return dict(BM_TG_BUILTIN if key == "bm_tgs" else TGIF_TG_BUILTIN)
+
+    def _entry(self, key: str) -> tuple[object, str, float]:
+        with self._lock:
+            e = self._data.get(key)
+        if e and e.get("items"):
+            return e["items"], e.get("source", "cached"), float(e.get("time", 0))
+        return self._builtin(key), "built-in", 0.0
+
+    def refresh(self, key: str) -> bool:
+        """Fetch one list now (blocking).  True when a fresh list was stored."""
+        url, parse = self.SOURCES[key]
+        try:
+            items = parse(self._fetch(url))
+        except Exception as e:      # network, JSON, anything: keep what we have
+            log.info("could not fetch %s (%s); using the %s list", url, e, self._entry(key)[1])
+            return False
+        finally:
+            with self._lock:
+                self._tried[key] = time.time()
+                self._busy.discard(key)
+        if not items:
+            return False
+        with self._lock:
+            self._data[key] = {"items": items, "time": time.time(), "source": "live"}
+            snapshot = json.dumps(self._data)
+        if self.path:
+            try:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(snapshot)
+                tmp.replace(self.path)
+            except OSError as e:
+                log.warning("could not save the list cache: %s", e)
+        log.info("updated %s: %d entries", key, len(items))
+        return True
+
+    def _maybe_refresh(self, key: str) -> None:
+        if not self.autostart:
+            return
+        items, source, when = self._entry(key)
+        now = time.time()
+        with self._lock:
+            if key in self._busy:
+                return
+            stale = source == "built-in" or now - when > REFRESH_S
+            if not stale or now - self._tried.get(key, 0.0) < RETRY_S:
+                return
+            self._busy.add(key)
+        threading.Thread(target=self.refresh, args=(key,), name=f"lists-{key}", daemon=True).start()
+
+    def get(self, key: str):
+        self._maybe_refresh(key)
+        items, source, when = self._entry(key)
+        if source == "live" and time.time() - when > REFRESH_S:
+            source = "cached"
+        return items, source, when
+
+    # ---- what the page and the network client need -----------------------------------
+    def dmr(self, network: str) -> dict:
+        network = "tgif" if str(network).lower() == "tgif" else "brandmeister"
+        if network == "tgif":
+            servers, ssrc = TGIF_SERVERS, "built-in"
+            tgs, tsrc, when = self.get("tgif_tgs")
+        else:
+            servers, ssrc, _ = self.get("bm_masters")
+            tgs, tsrc, when = self.get("bm_tgs")
+        tg_list = sorted(({"id": int(k), "name": v} for k, v in tgs.items()), key=lambda t: t["id"])
+        return {"network": network, "servers": servers, "servers_source": ssrc,
+                "talkgroups": tg_list, "talkgroups_source": tsrc, "updated": when}
+
+    def server_address(self, network: str, server: str) -> str:
+        """Server choice (BM master id, TGIF host, or a host typed in) -> address to use."""
+        server = str(server or "").strip()
+        if str(network).lower() == "tgif":
+            return server or "tgif.network"
+        digits = "".join(ch for ch in server.split(".")[0] if ch.isdigit())
+        if server.isdigit() or (server.endswith("master.brandmeister.network") and digits):
+            for m in self.get("bm_masters")[0]:
+                if m["id"] == digits:
+                    return m["address"]
+            for m in BM_MASTERS_BUILTIN:
+                if str(m[0]) == digits:
+                    return m[2]
+        return server

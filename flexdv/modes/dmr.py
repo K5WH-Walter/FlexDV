@@ -177,6 +177,7 @@ class DmrEngine(AmbeEngine):
         self._pol_time = 0.0
         self._cand: bool | None = None         # polarity guess from a lone voice sync
         self._lc: D.LC | None = None
+        self._netcli = None
         self._frags: list[np.ndarray] | None = None
         self._cc = 1
         self._tx_ambe: list[bytes] = []
@@ -201,7 +202,7 @@ class DmrEngine(AmbeEngine):
         return self.ctx.config.get("dmr", "rf", key, default=default)
 
     def implemented(self) -> dict:
-        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": True}
+        return {"rf_tx": True, "rf_rx": True, "net_tx": True, "net_rx": True}
 
     # ---- identities -------------------------------------------------------------------
     def _my_id(self) -> int:
@@ -261,14 +262,14 @@ class DmrEngine(AmbeEngine):
         self.modulator.write(self.mod(Y.bytes_to_symbols(burst + D.PR_FILL)))
 
     def on_tx_start(self) -> None:
-        self._lc = None
-        if self.network_mode:
-            self.status.detail = "DMR network transmit is not available yet"
-            return
+        self._lc, self._netcli = None, None
         src = self._my_id()
         if not src:
             self.status.detail = "Not transmitting: set your DMR ID on the Station tab"
             log.warning("DMR: no DMR ID set (Station tab); not transmitting")
+            return
+        if self.network_mode:
+            self._net_tx_start(src)
             return
         dst, group = self._target()
         self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)
@@ -287,6 +288,33 @@ class DmrEngine(AmbeEngine):
                  "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "")
 
+    def _net_tx_start(self, src: int) -> None:
+        cli = self.ctx.net.client("DMR") if self.ctx.net else None
+        net = self.ctx.config.get("dmr", "network", default={}) or {}
+        if cli is None or not getattr(cli, "connected", False):
+            state = getattr(cli, "state", "not started") if cli is not None else "not started"
+            self.status.detail = f"Not transmitting: not logged in to the DMR network ({state})"
+            log.warning("DMR network transmit: not logged in (%s)", state)
+            return
+        try:
+            dst = int(net.get("talkgroup", 91)) & 0xFFFFFF
+        except (TypeError, ValueError):
+            dst = 91
+        group = str(net.get("call_type", "group")).lower() != "private"
+        self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)
+        self._cc = int(self._rf("color_code", 1) or 1) & 15
+        self._frags = D.embedded_lc_encode(self._lc)
+        self._tx_ambe, self._n = [], 0
+        self._netcli = cli
+        cli.new_stream()
+        for _ in range(2):
+            cli.send_burst(src, dst, group, D.DT_VOICE_LC_HEADER, 0,
+                           D.data_burst(self._lc, self._cc, D.DT_VOICE_LC_HEADER))
+        kind = "TG" if group else "private call to"
+        self.status.detail = f"TX {src} -> {kind} {dst} on {cli.network}"
+        log.info("DMR network TX ID %d -> %s %d on %s %s, timeslot %d", src, kind, dst, cli.network,
+                 cli.host, cli.slot)
+
     def _silence72(self) -> bytes:
         if self._silence is None:
             s = self._ambe("encode", np.zeros(160, dtype=np.float32))
@@ -295,7 +323,7 @@ class DmrEngine(AmbeEngine):
         return self._silence or bytes(9)
 
     def encode_voice(self, pcm8k: np.ndarray) -> None:
-        if self.network_mode or self._lc is None:
+        if self._lc is None:
             return
         a = self._ambe("encode", pcm8k)
         if a is None or len(a) != 9:
@@ -307,15 +335,28 @@ class DmrEngine(AmbeEngine):
 
     def _send_voice(self) -> None:
         ambe, self._tx_ambe = self._tx_ambe[:3], self._tx_ambe[3:]
-        self._write(D.voice_burst(ambe, self._n, self._cc, self._frags))
+        burst = D.voice_burst(ambe, self._n, self._cc, self._frags)
+        if self._netcli is not None:
+            lc = self._lc
+            self._netcli.send_burst(lc.src, lc.dst, lc.group, "sync" if self._n == 0 else "voice", self._n, burst)
+        else:
+            self._write(burst)
         self._n = (self._n + 1) % 6
 
     def on_tx_end(self) -> None:
-        if self.network_mode or self._lc is None:
+        if self._lc is None:
             return
         if self._tx_ambe:
             self._tx_ambe += [self._silence72()] * (3 - len(self._tx_ambe))
             self._send_voice()
+        if self._netcli is not None:
+            lc = self._lc
+            for _ in range(2):
+                self._netcli.send_burst(lc.src, lc.dst, lc.group, D.DT_TERMINATOR_WITH_LC, 0,
+                                        D.data_burst(lc, self._cc, D.DT_TERMINATOR_WITH_LC))
+            log.info("DMR network TX ended: %d packets sent", self._netcli.sent)
+            self._lc, self._netcli = None, None
+            return
         for _ in range(2):
             self._write(D.data_burst(self._lc, self._cc, D.DT_TERMINATOR_WITH_LC))
         self.modulator.write(self.mod.flush())

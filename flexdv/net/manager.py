@@ -24,6 +24,12 @@ class NetworkManager:
         self.active = None
         self.active_mode: str | None = None
 
+    def lists(self):
+        if getattr(self.ctx, "lists", None) is None:
+            from .lists import Lists
+            self.ctx.lists = Lists(None)
+        return self.ctx.lists
+
     def client(self, mode: str):
         return self.active if self.active_mode == mode else None
 
@@ -57,9 +63,16 @@ class NetworkManager:
         if mode == "DMR":
             st, net, rf = c.get("station"), c.get("dmr", "network"), c.get("dmr", "rf")
             rid = int(st["dmr_id"]) * 100 + int(st["dmr_ssid"]) if st["dmr_ssid"] else int(st["dmr_id"])
-            return Brandmeister(cs, rid, net.get("password", ""), net["master"], int(net.get("port", 62031)),
+            lists = self.lists()
+            if net.get("network") == "tgif":
+                host = lists.server_address("tgif", net.get("tgif_server", ""))
+                pw, name = net.get("tgif_password") or "passw0rd", "TGIF"
+            else:
+                host = lists.server_address("brandmeister", net.get("master", ""))
+                pw, name = net.get("password", ""), "Brandmeister"
+            return Brandmeister(cs, rid, pw, host, int(net.get("port", 62031)),
                                 cc=int(rf["color_code"]), lat=float(st["latitude"]), lon=float(st["longitude"]),
-                                location=st["location"], slot=int(rf["timeslot"]))
+                                location=st["location"], slot=int(net.get("timeslot", 2)), network=name)
         if mode == "M17":
             sel = c.get("m17", "network")
             r = _pick(c.get("m17", "reflectors"), sel["reflector"])
@@ -83,5 +96,8 @@ class NetworkManager:
         return None
 
     def describe(self) -> dict:
-        return {"mode": self.active_mode,
-                "state": getattr(self.active, "state", "idle") if self.active else "idle"}
+        d = {"mode": self.active_mode,
+             "state": getattr(self.active, "state", "idle") if self.active else "idle"}
+        if self.active is not None and getattr(self.active, "network", None):
+            d["network"], d["server"] = self.active.network, getattr(self.active, "host", "")
+        return d
