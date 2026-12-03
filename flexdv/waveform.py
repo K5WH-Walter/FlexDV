@@ -19,6 +19,10 @@ WAVEFORM_PREFIX = "FlexDV-"
 TX_TIMEOUT_S = 180          # hard limit on one transmission
 
 
+# SmartSDR's built-in modes; any other slice mode is a waveform (FlexDV's or another one)
+RADIO_MODES = {"USB", "LSB", "AM", "SAM", "FM", "NFM", "DFM", "CW", "DIGU", "DIGL", "RTTY"}
+
+
 @dataclass
 class SliceState:
     mode: str = ""
@@ -301,12 +305,16 @@ class Waveform:
                 log.info("slice %d filter now %s .. %s Hz", sid, s.filter_lo, s.filter_hi)
         if kv.get("in_use") == "0":
             s.in_use = False
+            self._check_conflicts()
             if sid == self.active_slice:
                 self._set_active(None, None)
             return
+        if kv.get("in_use") == "1":
+            s.in_use = True
         if "mode" not in kv:
             return
         s.mode = kv["mode"]
+        self._check_conflicts()
         if s.mode in self.regs:
             if sid == self.active_slice and s.mode == self.active_mode:
                 return                              # repeated status, nothing changed
@@ -655,6 +663,26 @@ class Waveform:
         if held:
             self.ctx.config.update({"radio": {"held_rfpower": ""}})
 
+    def conflicts(self) -> list[dict]:
+        """Slices in another waveform's mode (e.g. the radio's own FreeDV, FDVU/FDVL).
+        K5WH: a FreeDV slice running left the D-STAR slice with nothing but noise in
+        both directions; the radio runs one waveform slice at a time."""
+        return [{"slice": sid, "letter": chr(ord("A") + sid) if 0 <= sid < 26 else str(sid), "mode": st.mode}
+                for sid, st in sorted(self.slices.items())
+                if st.in_use and st.mode and st.mode not in RADIO_MODES and st.mode not in self.regs]
+
+    def _check_conflicts(self) -> None:
+        now = tuple((c["slice"], c["mode"]) for c in self.conflicts())
+        if now == getattr(self, "_conflicts_seen", ()):
+            return
+        self._conflicts_seen = now
+        for c in self.conflicts():
+            log.warning("slice %s is in %s, another waveform. The radio runs one waveform slice at a time: "
+                        "FlexDV's slice will hear only noise and its transmissions won't be decoded. Set slice %s "
+                        "to USB (or any normal mode) while using FlexDV.", c["letter"], c["mode"], c["letter"])
+        if not now:
+            log.info("no other waveform slices: FlexDV has the radio's waveform path to itself")
+
     def describe(self) -> dict:
         s = self.slices.get(self.active_slice) if self.active_slice is not None else None
         return {"radio": self.radio_ip, "api_version": self.api.version,
@@ -667,4 +695,5 @@ class Waveform:
                 "daxiq_note": self.daxiq_note,
                 "channel_mhz": (s.rf_mhz + self.engines[self.active_mode].channel_offset_hz() / 1e6)
                 if s and self.active_mode and hasattr(self.engines[self.active_mode], "channel_offset_hz") else None,
-                "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid}
+                "callsign": self.ctx.callsign, "grid": self.ctx.radio_grid,
+                "conflicts": self.conflicts()}

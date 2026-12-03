@@ -2254,3 +2254,30 @@ def test_userdb_updates_nightly(tmp_path):
         db.db.commit()
     assert not db.due(at3)                                     # already done today
     assert db.status()["update_hour"] == 3
+
+
+def test_waveform_warns_about_another_waveform_slice(cfg, caplog):
+    """K5WH: the radio's FreeDV waveform on slice B (FDVU) left FlexDV's D-STAR slice deaf."""
+    import logging
+    from flexdv.modes.dmr import DmrEngine
+    out = {}
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=441.155000 in_use=1")
+        radio.status("slice 1 mode=FDVU tx=0 client_handle=0x1A2B3C4D RF_frequency=14.236000 in_use=1")
+        await asyncio.sleep(0.2)
+        out["with"] = wf.describe()["conflicts"]
+        radio.status("slice 1 mode=USB")
+        await asyncio.sleep(0.2)
+        out["usb"] = wf.describe()["conflicts"]
+        await wf.stop()
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(go())
+    assert out["with"] == [{"slice": 1, "letter": "B", "mode": "FDVU"}] and out["usb"] == []
+    assert "slice B is in FDVU, another waveform" in caplog.text

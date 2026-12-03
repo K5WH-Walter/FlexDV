@@ -97,6 +97,7 @@
   <span class="pill" id="p-ambe">AMBE: -</span>
   <span class="pill" id="p-net">net: -</span>
   <span class="spacer"></span>
+  <span class="pill warn" id="p-conflict" style="display:none"></span>
   <span class="pill" id="p-heard" style="display:none" title="Station being received"></span>
   <span class="pill" id="p-tx">RX</span>
   <a class="contact" href="http://www.k5wh.net/zoom" target="_blank" rel="noopener"
@@ -106,6 +107,10 @@
 <main>
 
 <section id="status">
+  <div class="card" id="conflict-card" style="display:none; border-color: var(--warn)">
+    <h2 style="color: var(--warn)">Another waveform is running</h2>
+    <p class="hint" id="conflict-text" style="margin:0"></p>
+  </div>
   <div class="card">
     <h2>Station status</h2>
     <p class="hint">Pick a digital mode on any slice in SmartSDR. Only one slice can run a digital mode at a time.</p>
@@ -583,11 +588,22 @@ $("#ambe-scan").onclick = async () => { $("#ambe-state").textContent = "searchin
 function ago(t) { if (!t) return "-"; const s = Math.round(Date.now() / 1000 - t);
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : new Date(t * 1000).toLocaleTimeString(); }
 
+function showConflicts(wf) {
+  const c = (wf && wf.conflicts) || [];
+  const pill = $("#p-conflict"), card = $("#conflict-card");
+  if (!c.length) { pill.style.display = "none"; card.style.display = "none"; return; }
+  const list = c.map(x => `slice ${x.letter} (${x.mode})`).join(", ");
+  pill.style.display = ""; pill.textContent = `other waveform: ${list}`;
+  pill.title = "The radio runs one waveform slice at a time. Set that slice to USB while using FlexDV.";
+  card.style.display = "";
+  $("#conflict-text").textContent = `${list[0].toUpperCase() + list.slice(1)} is in another waveform's mode. The radio runs one waveform slice at a time, so while it is there FlexDV's slice hears only noise and its transmissions are not decoded. Set that slice to USB (or any normal mode) while you use FlexDV.`;
+}
 async function poll() {
   try {
     const s = await (await fetch("/api/status")).json();
     const w = s.waveform || {};
     $("#p-ver").textContent = "v" + s.version;
+    showConflicts(w);
     const prole = $("#p-role"); prole.style.display = s.role === "ambe_relay" ? "" : "none";
     if (s.role === "ambe_relay") prole.textContent = "AMBE relay" + (s.ambe.relay_clients && s.ambe.relay_clients.length ? ": " + s.ambe.relay_clients.join(", ") : " (no clients yet)");
     const pr = $("#p-radio"); pr.textContent = w.connected ? `radio ${w.radio}` : "radio: offline"; pr.className = "pill" + (w.connected ? " on" : " warn");
