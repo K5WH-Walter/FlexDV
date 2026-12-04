@@ -2341,7 +2341,7 @@ def test_satellite_split_demux_finds_the_downlink():
     picks, now, seq = [], 0.0, 0
     for wide_parity in (0, 1):                        # whichever parity the radio gives the downlink
         wf._demux_reset()
-        for k in range(600):
+        for k in range(900):
             for par in (0, 1):
                 seq = (seq + 1) & 15
                 if rng.random() < 0.02:
@@ -2351,7 +2351,7 @@ def test_satellite_split_demux_finds_the_downlink():
                        np.convolve(rng.standard_normal(136), box, "valid")[:128].astype(np.float32) * 0.9)
                 now += 128 / 24000 / 2                # twice the one-slice packet rate
                 picks.append((wf._demux(SimpleNamespace(seq=seq), smp, now), is_wide, k))
-        assert all(got == want for got, want, k in picks if k > 100)
+        assert all(got == want for got, want, k in picks if k > 600)    # ~3 s to be sure of two streams
         picks.clear()
 
 def test_full_duplex_keeps_decoding_while_transmitting(cfg):
@@ -2421,3 +2421,41 @@ def test_satellite_split_single_stream_drops_nothing():
         kept += wf._demux(pkt, (rng.standard_normal(128) * 0.5).astype(np.float32), now)
         total += 1
     assert kept == total
+
+
+def test_satellite_split_bunched_single_stream_is_not_two_streams():
+    """K5WH (v0.11.2): network bunching made a 0.5 s count think one slice was two;
+    half the downlink was dropped.  One slice, delivered in bunches, keeps everything."""
+    from types import SimpleNamespace
+    rng = np.random.default_rng(4)
+    wf = Waveform.__new__(Waveform)
+    wf._demux_reset()
+    now, kept, n = 0.0, 0, 0
+    for k in range(6000):                               # 32 s of one slice
+        # bunches: 12 packets back to back after a 64 ms stall, now and then
+        step = 128 / 24000
+        now += (step * 12 if k % 40 == 0 else 0.0005) if k % 40 < 12 else step
+        kept += wf._demux(SimpleNamespace(seq=k & 15), (rng.standard_normal(128) * 0.5).astype(np.float32), now)
+        n += 1
+    assert kept == n
+
+
+def test_filter_sweep_catches_mode_plus_filter_from_another_program(cfg):
+    """The S.A.T controller sends the mode again together with a narrow filter."""
+    from flexdv.modes.dmr import DmrEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=436.885000 in_use=1")
+        await asyncio.sleep(0.3)
+        n0 = radio.commands.count("filt 0 200 10000")
+        radio.status("slice 0 mode=DMR filter_lo=-50 filter_hi=2650")          # same mode, narrow filter
+        await asyncio.sleep(1.0)
+        await wf.stop()
+        return radio.commands.count("filt 0 200 10000") - n0
+    assert asyncio.run(go()) >= 1

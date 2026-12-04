@@ -48,6 +48,8 @@ class SliceState:
     rit_freq: str = "0"
     agc_mode: str = ""
     agc_threshold: str = ""
+    rep_lo: str = ""          # filter as last reported by the radio (never frozen)
+    rep_hi: str = ""
     offset_dir: str = ""
     offset_mhz: str = ""
     tx_offset: str = ""
@@ -326,10 +328,14 @@ class Waveform:
         if "filter_lo" in kv or "filter_hi" in kv:
             if not (self._split_saved is not None and self._split_saved["sid"] == sid):
                 s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
-            lo_hi = (kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi))
-            if sid == self.active_slice:
+            lo_hi = (kv.get("filter_lo", s.rep_lo), kv.get("filter_hi", s.rep_hi))
+            s.rep_lo, s.rep_hi = lo_hi
+            if sid == self.active_slice or sid == self.split_slice:
                 log.info("slice %d filter now %s .. %s Hz", sid, *lo_hi)
-            self._filter_check(sid, lo_hi, kv.get("mode"))
+            # a status that also changes the mode is followed by FlexDV's own setup; one
+            # that repeats the mode (the S.A.T controller sends mode + filter together) is not
+            mode_change = "mode" in kv and kv["mode"] != s.mode
+            self._filter_check(sid, lo_hi, kv.get("mode") if mode_change else None)
         if kv.get("in_use") == "0":
             s.in_use = False
             self._check_conflicts()
@@ -493,7 +499,7 @@ class Waveform:
 
     def _demux_reset(self) -> None:
         from collections import deque
-        self._dmx_times: deque = deque(maxlen=800)
+        self._dmx_times: deque = deque(maxlen=2000)
         self._dmx_par = [1.0, 1.0]                    # energy >4 kHz / <4 kHz, per sequence-number parity
         self._dmx_cnt = [0, 0]
         self._dmx_down_par = 1
@@ -516,9 +522,12 @@ class Waveform:
         now = time.monotonic() if now is None else now
         t = self._dmx_times
         t.append(now)
-        while t and now - t[0] > 0.5:
+        while t and now - t[0] > 3.0:
             t.popleft()
-        dual = len(t) > 0.75 * PACKETS_PER_S          # 0.5 s: one slice ~94 packets, two ~188
+        # 3 s: one slice ~562 packets, two ~1125.  The network delivers packets in bunches,
+        # so a short window (v0.11.2: 0.5 s) kept calling one slice "two" and dropped half.
+        n3 = len(t) if now - t[0] > 2.5 else 0
+        dual = n3 > 4.8 * PACKETS_PER_S if not self._dmx_dual else n3 > 3.9 * PACKETS_PER_S
         if dual != self._dmx_dual:
             self._dmx_dual = dual
             log.info("satellite split: the radio is sending %s", "both slices' audio (one packet each per block); "
@@ -822,10 +831,21 @@ class Waveform:
             self._warned_nomic = False
             eng.start_tx()
 
+    def _filter_sweep(self) -> None:
+        """Every few seconds: is the filter on FlexDV's slices still what the mode needs?"""
+        for sid in (self.active_slice, self.split_slice):
+            st = self.slices.get(sid) if sid is not None else None
+            if st is not None and st.rep_lo != "" and st.rep_hi != "":
+                self._filter_check(sid, (st.rep_lo, st.rep_hi), None)
+
     async def _tx_watchdog(self) -> None:
         """Never leave the radio stuck in transmit (and drop a silent DAX IQ stream)."""
+        n = 0
         while True:
             await asyncio.sleep(0.5)
+            n += 1
+            if n % 6 == 0 and not self.transmitting:
+                self._filter_sweep()
             rx = self.daxiq
             if rx is not None and rx.packets == 0 and rx.started_at and time.monotonic() - rx.started_at > 8:
                 log.warning("DAX IQ stream 0x%08X sent no packets in 8 s; closing it and using the waveform "
