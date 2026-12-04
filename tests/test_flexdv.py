@@ -2057,25 +2057,59 @@ def test_dmr_repeater_keeps_its_talkgroup(cfg):
     assert e._target() == (91, True)
 
 
-def test_waveform_sets_and_restores_repeater_offset(cfg):
-    from flexdv.modes.dmr import DmrEngine
-    cfg.update({"dmr": {"rf": {"access": "repeater", "repeater_offset_khz": -600}}})
+def test_repeater_offset_opens_a_transmit_slice(cfg):
+    """K5WH: SmartSDR's repeater offset moves only FM modes, so on 444.450 +5 MHz a FlexDV
+    mode transmitted on 444.450.  FlexDV now opens a slice at the input and transmits there
+    (the satellite split), follows the receive slice's tuning, and removes it again."""
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"rf": {"repeater_offset_khz": 5000}}})
 
     async def go():
         radio = MockRadio()
+        radio.emulate_slices = True
         await radio.start()
         ctx = WaveformContext(cfg)
-        ctx.ambe = _FakeDmrAmbe()
-        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        ctx.ambe = _FakeAmbe()
+        wf = Waveform(ctx, [DstarEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
         await wf.start()
-        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 "
-                     "repeater_offset_dir=SIMPLEX fm_repeater_offset_freq=0.000000 in_use=1")
+        radio.status("slice 0 in_use=1 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 "
+                     "pan=0x40000000 rxant=XVTA")
+        await asyncio.sleep(0.6)
+        st = {"split": wf.split_slice, "rx": wf.active_slice, "up_mhz": wf.slices[1].rf_mhz,
+              "up_tx": wf.slices[1].tx, "rx_tx": wf.slices[0].tx, "fdx": wf.engines["DSTR"].full_duplex}
+        radio.status("slice 0 RF_frequency=442.100000")              # tuned to another repeater
+        await asyncio.sleep(0.9)
+        st["followed"] = wf.slices[1].rf_mhz
+        cfg.update({"dstar": {"rf": {"repeater_offset_khz": 0}}})      # Save with no offset
+        await wf.set_repeater_offset(reset_hold=True)
         await asyncio.sleep(0.3)
+        st["after_zero"] = (wf.split_slice, wf.slices[1].in_use, wf.slices[0].tx)
+        cfg.update({"dstar": {"rf": {"repeater_offset_khz": -600}}})
+        await wf.set_repeater_offset(reset_hold=True)
+        await asyncio.sleep(0.4)
+        up2 = wf.split_slice
+        st["again"] = (up2, up2 is not None and wf.slices[up2].rf_mhz)
+        radio.status("slice 0 mode=USB")                               # leaves FlexDV
+        await asyncio.sleep(0.4)
+        st["after_mode"] = (wf.split_slice, wf.slices[up2].in_use)
         await wf.stop()
-        return radio
-    radio = asyncio.run(go())
-    assert "slice set 0 repeater_offset_dir=down fm_repeater_offset_freq=0.600000" in radio.commands
-    assert "slice set 0 repeater_offset_dir=simplex fm_repeater_offset_freq=0.000000" in radio.commands
+        return radio, st
+    radio, st = asyncio.run(go())
+    assert any(c.startswith("slice create freq=449.450000 pan=0x40000000 ant=XVTA") for c in radio.commands)
+    assert st["split"] == 1 and st["rx"] == 0 and st["up_tx"] and not st["rx_tx"] and st["fdx"]
+    assert abs(st["up_mhz"] - 449.45) < 1e-6
+    assert abs(st["followed"] - 447.1) < 1e-6
+    assert st["after_zero"] == (None, False, True)
+    assert st["again"][0] is not None and abs(st["again"][1] - 441.5) < 1e-6
+    assert st["after_mode"] == (None, False)
+    assert not any("repeater_offset_dir" in c for c in radio.commands)
+
+
+def test_no_repeater_slice_in_network_operation(cfg):
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"operation": "network", "rf": {"repeater_offset_khz": 5000}}})
+    ctx = WaveformContext(cfg)
+    assert DstarEngine(ctx).repeater_offset_khz() == 0.0
 
 
 def test_rf_power_comes_back_after_network_operation(cfg):

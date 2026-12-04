@@ -32,6 +32,10 @@ _LO_BINS = (_F128 >= 200) & (_F128 < 4000)
 RADIO_MODES = {"USB", "LSB", "AM", "SAM", "FM", "NFM", "DFM", "CW", "DIGU", "DIGL", "RTTY"}
 
 
+def _letter(i) -> str:
+    return chr(ord("A") + i) if isinstance(i, int) and 0 <= i < 26 else str(i)
+
+
 @dataclass
 class SliceState:
     mode: str = ""
@@ -129,6 +133,11 @@ class Waveform:
         self._saved_rit: tuple | None = None
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
+        self._rptr: dict | None = None               # the transmit slice FlexDV opened for repeater use
+        self._rptr_hold = False                      # the operator closed it: don't reopen until asked
+        self._rptr_busy = False
+        self._rptr_task = None
+        self.rptr_error = ""
         self.split_slice: int | None = None       # satellite split: the uplink (TX) slice
         self._filter_fixes: dict[int, list] = {}
         self._filter_warned: dict[int, float] = {}
@@ -179,6 +188,7 @@ class Waveform:
         await self._restore_rit()
         await self._restore_agc()
         await self._restore_offset()
+        await self._rptr_remove("FlexDV stopping")
         await self._restore_split_slice()
         await self._stop_daxiq()
         # The radio has been seen to misbehave when a client removes several
@@ -300,6 +310,15 @@ class Waveform:
             s.pan = kv["pan"].lower()
         if sid == self.active_slice and ("RF_frequency" in kv or "pan" in kv):
             self._daxiq_check()
+        r = self._rptr
+        if r is not None:
+            if sid == r["rx"] and "RF_frequency" in kv:
+                self._rptr_follow()
+            elif sid == r["sid"] and (kv.get("in_use") == "0" or
+                                      ("mode" in kv and s.mode and kv["mode"] != s.mode and kv["mode"] != self.active_mode)):
+                self._rptr, self._rptr_hold = None, True
+                log.info("repeater: the transmit slice %s was closed or changed in SmartSDR; FlexDV leaves "
+                         "it alone until the mode is selected again or settings are saved", _letter(sid))
         if "rxant" in kv:
             s.rxant = kv["rxant"]
         # remember the operator's settings, not the ones FlexDV set (per slice)
@@ -475,7 +494,7 @@ class Waveform:
         self._demux_reset()
         eng.full_duplex = True
         L = lambda i: chr(ord("A") + i) if 0 <= i < 26 else str(i)
-        log.info("satellite split: %s receives on slice %s (downlink, %.6f MHz) and transmits on slice %s "
+        log.info("split: %s receives on slice %s (downlink, %.6f MHz) and transmits on slice %s "
                  "(uplink, %.6f MHz), full duplex", eng.short, L(down), self.slices[down].rf_mhz, L(up),
                  self.slices[up].rf_mhz if up in self.slices else 0.0)
 
@@ -492,7 +511,7 @@ class Waveform:
     def _leave_split(self, why: str) -> None:
         if self.split_slice is None:
             return
-        log.info("satellite split ended (%s): back to one slice", why)
+        log.info("split ended (%s): back to one slice", why)
         self.split_slice = None
         if self.active_mode:
             self.engines[self.active_mode].full_duplex = False
@@ -603,6 +622,8 @@ class Waveform:
             asyncio.ensure_future(self._restore_rit())
             asyncio.ensure_future(self._restore_agc())
             asyncio.ensure_future(self._restore_offset())
+            asyncio.ensure_future(self._rptr_remove("mode changed"))
+        self._rptr_hold = False
         self.active_slice, self.active_mode = sid, mode
         if mode:
             eng = self.engines[mode]
@@ -680,29 +701,103 @@ class Waveform:
         else:
             log.info("AGC on slice %d set to %s, threshold %d", sid, mode, thr)
 
-    async def set_repeater_offset(self, sid: int | None = None, eng=None) -> None:
-        """Repeater use: SmartSDR's own repeater offset (as in FM mode).  Whether the radio
-        applies it to a waveform slice is reported back in tx_offset_freq (logged)."""
+    async def set_repeater_offset(self, sid: int | None = None, eng=None, reset_hold: bool = False) -> None:
+        """Repeater use: a transmit slice at the repeater's input.
+
+        SmartSDR's repeater offset works only in its FM modes - on a FlexDV slice the
+        OPT offset doesn't move the transmitter (K5WH, 444.450 +5 MHz) - and XIT can't
+        reach MHz.  So FlexDV opens a second slice at receive + offset in the same mode
+        and makes it the TX slice: the split FlexDV already runs for satellites, which
+        keeps the repeater's output decoding while transmitting.  The slice follows the
+        receive slice's tuning and is removed when the mode, the offset or the
+        operation (RF/network) changes, or FlexDV stops."""
+        await self._restore_offset()                 # v0.9-v0.11 used the FM-only offset
+        if reset_hold:
+            self._rptr_hold = False
         if sid is None:
             sid = self.active_slice
             eng = self.engines.get(self.active_mode) if self.active_mode else None
-        if sid is None or eng is None:
-            return
-        khz = float(eng.repeater_offset_khz())
-        s = self.slices.get(sid)
+        khz = float(eng.repeater_offset_khz()) if eng is not None and sid is not None else 0.0
         if not khz:
-            await self._restore_offset()
+            await self._rptr_remove("no repeater offset")
             return
-        if self._saved_offset is None and s is not None:
-            self._saved_offset = (sid, s.offset_dir or "simplex", s.offset_mhz or "0")
-        d = "up" if khz > 0 else "down"
-        code, msg = await self.api.command(f"slice set {sid} repeater_offset_dir={d} fm_repeater_offset_freq={abs(khz) / 1000:.6f}")
-        if code:
-            log.warning("repeater offset %+.1f kHz refused (%08x %s): set a split in SmartSDR for repeater use",
-                        khz, code, msg)
-        else:
-            log.info("repeater offset %+.1f kHz set on slice %d; check the transmit frequency on the first "
-                     "transmission (SmartSDR may apply offsets only in FM modes)", khz, sid)
+        s = self.slices.get(sid)
+        if s is None or not s.rf_mhz:
+            return
+        want = round(s.rf_mhz + khz / 1000.0, 6)
+        r = self._rptr
+        if r is not None:
+            up = r["sid"]
+            if r["rx"] == sid and up in self.slices and self.slices[up].in_use:
+                if abs(self.slices[up].rf_mhz - want) > 5e-7:
+                    code, msg = await self.api.command(f"slice tune {up} {want:.6f}")
+                    if code:
+                        log.warning("repeater: could not move the transmit slice to %.6f MHz (%08x %s)",
+                                    want, code, msg)
+                    else:
+                        log.info("repeater: transmit slice %s follows to %.6f MHz", _letter(up), want)
+                r["khz"] = khz
+                return
+            await self._rptr_remove("the receive slice changed")
+        if self._rptr_hold:
+            return                                   # the operator closed ours; wait for mode select / Save
+        if self.split_slice is not None:
+            log.info("repeater offset %+.0f kHz not applied: slice %s already transmits in a split you set up",
+                     khz, _letter(self.split_slice))
+            return
+        if self._rptr_busy:
+            return
+        self._rptr_busy = True
+        try:
+            cmd = f"slice create freq={want:.6f}" + (f" pan={s.pan}" if s.pan else "") + \
+                (f" ant={s.rxant}" if s.rxant else "")
+            code, msg = await self.api.command(cmd)
+            if code:
+                self.rptr_error = f"the radio would not open a transmit slice at {want:.4f} MHz ({msg or hex(code)})"
+                log.warning("repeater: %s; free a slice, or set up the split by hand", self.rptr_error)
+                return
+            try:
+                up = int(str(msg).strip().split()[0], 0)
+            except (ValueError, IndexError):
+                self.rptr_error = f"unexpected reply to slice create: {msg!r}"
+                log.warning("repeater: %s", self.rptr_error)
+                return
+            self.rptr_error = ""
+            self._rptr = {"sid": up, "rx": sid, "khz": khz}
+            # TX first, then the mode: the split starts with the right slice as the uplink
+            await self.api.command(f"slice set {up} tx=1")
+            await self.api.command(f"slice set {up} mode={eng.short}")
+            log.info("repeater: slice %s receives %.6f MHz, new slice %s transmits on %.6f MHz (%+.0f kHz)",
+                     _letter(sid), s.rf_mhz, _letter(up), want, khz)
+        finally:
+            self._rptr_busy = False
+
+    async def _rptr_remove(self, why: str) -> None:
+        r, self._rptr = self._rptr, None
+        if r is None:
+            return
+        up, rx = r["sid"], r["rx"]
+        if self.split_slice == up:
+            self._split_saved = None                 # the slice goes away; nothing to restore on it
+            self._leave_split(why)
+        # remove first, then hand TX back: the other order briefly leaves two slices in the
+        # mode with the receive slice as TX, and the split would swap their roles
+        if up in self.slices and self.slices[up].in_use:
+            await self.api.command(f"slice remove {up}")
+        if rx in self.slices and self.slices[rx].in_use and not self.slices[rx].tx:
+            await self.api.command(f"slice set {rx} tx=1")
+        log.info("repeater: transmit slice %s removed (%s)", _letter(up), why)
+
+    def _rptr_follow(self) -> None:
+        """The receive slice was retuned: move the transmit slice (debounced: a tuning
+        knob sends many frequencies)."""
+        if self._rptr_task is not None and not self._rptr_task.done():
+            return
+
+        async def later():
+            await asyncio.sleep(0.4)
+            await self.set_repeater_offset()
+        self._rptr_task = asyncio.ensure_future(later())
 
     async def _restore_offset(self) -> None:
         if self._saved_offset is not None:
@@ -978,4 +1073,6 @@ class Waveform:
                     "downlink": self.active_slice, "uplink": self.split_slice,
                     "downlink_mhz": s.rf_mhz if s else None,
                     "uplink_mhz": self.slices[self.split_slice].rf_mhz if self.split_slice in self.slices else None,
-                    "both_slices_streamed": self._dmx_dual, "blocks_rejoined": self._dmx_spliced}}
+                    "both_slices_streamed": self._dmx_dual, "blocks_rejoined": self._dmx_spliced,
+                    "repeater": self._rptr is not None and self._rptr["sid"] == self.split_slice},
+                "repeater_error": self.rptr_error}

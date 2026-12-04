@@ -162,7 +162,7 @@ class App:
         await self.ctx.net.reconnect()
         if self.waveform is not None:
             await self.waveform.apply_operation()           # RF <-> network: transmit power
-            await self.waveform.set_repeater_offset()       # repeater offset / access changed
+            await self.waveform.set_repeater_offset(reset_hold=True)   # repeater offset / access changed
 
     def rescan_ambe(self) -> None:
         self.ctx.ambe.reset()

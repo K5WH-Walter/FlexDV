@@ -621,7 +621,8 @@ async function poll() {
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
     if (w.split) { const L = i => String.fromCharCode(65 + i);
-      kv.splice(3, 0, ["Satellite split", `receive slice ${L(w.split.downlink)} ${w.split.downlink_mhz ? w.split.downlink_mhz.toFixed(5) : "-"} MHz, transmit slice ${L(w.split.uplink)} ${w.split.uplink_mhz ? w.split.uplink_mhz.toFixed(5) : "-"} MHz, full duplex`]); }
+      kv.splice(3, 0, [w.split.repeater ? "Repeater split" : "Split", `receive slice ${L(w.split.downlink)} ${w.split.downlink_mhz ? w.split.downlink_mhz.toFixed(5) : "-"} MHz, transmit slice ${L(w.split.uplink)} ${w.split.uplink_mhz ? w.split.uplink_mhz.toFixed(5) : "-"} MHz` + (w.split.repeater ? " (opened by FlexDV for the repeater offset)" : ", full duplex")]); }
+    if (w.repeater_error) kv.splice(3, 0, ["Repeater", w.repeater_error]);
     $("#st-kv").innerHTML = ""; kv.forEach(([k, v]) => $("#st-kv").append(el("div", {text: k}), el("div", {class: "mono", text: v ?? "-"})));
     const box = $("#st-modes"); box.innerHTML = "";
     (s.modes || []).forEach(m => { const c = el("div", {class: "caps"});

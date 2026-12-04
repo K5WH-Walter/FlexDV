@@ -206,7 +206,10 @@ class ModeEngine:
         return 0
 
     def repeater_offset_khz(self) -> float:
-        """Transmit offset for repeater use (the mode page's 'Repeater offset', kHz)."""
+        """Transmit offset for repeater use (the mode page's 'Repeater offset', kHz).
+        None in network operation: nothing goes out over RF then."""
+        if self.network_mode:
+            return 0.0
         try:
             return float(self.ctx.config.get(self.config_key, "rf", "repeater_offset_khz", default=0) or 0)
         except (TypeError, ValueError):

@@ -18,6 +18,8 @@ class MockRadio:
         self.received: dict[int, list[np.ndarray]] = {}
         self.vita_transport = None
         self.stream_create_delay = 0.0
+        self.emulate_slices = False       # answer slice create/set/tune/remove with status, like the radio
+        self.slice_ids = [0]
 
     async def start(self):
         self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
@@ -55,6 +57,8 @@ class MockRadio:
                     await asyncio.sleep(self.stream_create_delay)   # the FLEX-8000 has been this slow
                 reply = "0x20000004"
                 self.dax_stream = 0x20000004
+            if self.emulate_slices:
+                reply = self._slice_cmd(cmd, reply)
             writer.write(f"R{seq}|0|{reply}\n".encode())
 
     def send_daxiq(self, iq: np.ndarray, port: int, seq: int):
@@ -66,6 +70,29 @@ class MockRadio:
         hdr = struct.pack(">BBHIQIQ", 0x18, 0x60 | (seq & 0xF), (28 + len(body)) // 4, self.dax_stream,
                           (0x001C2D << 32) | 0x534C02E3, 0, 0)
         self.vita_transport.sendto(hdr + body, ("127.0.0.1", port))
+
+    def _slice_cmd(self, cmd: str, reply: str) -> str:
+        w = cmd.split()
+        if cmd.startswith("slice create"):
+            kv = dict(x.split("=", 1) for x in w[2:] if "=" in x)
+            n = max(self.slice_ids) + 1
+            self.slice_ids.append(n)
+            self.status(f"slice {n} in_use=1 mode=USB tx=0 RF_frequency={kv['freq']} pan={kv.get('pan', '0x40000000')}")
+            return str(n)
+        if cmd.startswith("slice set ") and len(w) >= 4:
+            n, kv = int(w[2]), dict(x.split("=", 1) for x in w[3:] if "=" in x)
+            if kv.get("tx") == "1":
+                for o in self.slice_ids:
+                    if o != n:
+                        self.status(f"slice {o} tx=0")
+            if "tx" in kv or "mode" in kv:
+                self.status(f"slice {n} " + " ".join(f"{k}={v}" for k, v in kv.items() if k in ("tx", "mode")))
+        elif cmd.startswith("slice tune "):
+            self.status(f"slice {w[2]} RF_frequency={float(w[3]):.6f}")
+        elif cmd.startswith("slice remove "):
+            self.slice_ids.remove(int(w[2]))
+            self.status(f"slice {w[2]} in_use=0")
+        return reply
 
     def _sid(self, _k):
         self.next_sid += 2
