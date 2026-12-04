@@ -33,6 +33,7 @@ RRC_DMR = rrc_taps(0.2, SPS, 8)
 FS = 24000.0
 PRE_SYMS = 54                  # burst symbols before the centre sync / EMB
 FRAME_SAMPLES = D.FRAME_SYMS * SPS          # 1440: one TDMA frame (60 ms)
+WAKEUP_BURSTS = 12             # BS_Dwn_Act CSBKs per wake-up press (60 ms each)
 TIMING_VALID_S = 2.5           # repeater downlink heard this recently: its slot timing still holds
 CAL_STEP_MS = 2.5              # timing search step (MMDVM's inbound window is ~3.7 ms wide)
 RAMP = 12                      # samples of RF ramp at each end of a repeater-mode burst
@@ -360,10 +361,14 @@ class DmrEngine(AmbeEngine):
             # The repeater is not transmitting, so there is no slot timing to follow.  Wake it
             # (BS_Dwn_Act CSBK, accepted at any timing); the next press follows its downlink.
             self._lc = None                   # no voice this press (an old call's LC would send some)
+            # about 0.8 s, as radios do: a single slice has only just been retuned to the input,
+            # and a wake-up of 0.3 s ended by an immediate unkey never reached K5WH's MMDVM
             self.modulator.write(self.mod(Y.bytes_to_symbols(bytes([0x5F]) * 60)))
-            for _ in range(4):
+            for _ in range(WAKEUP_BURSTS):
                 self._write(D.wakeup_burst(src, cc))
             self.modulator.write(self.mod.flush())
+            # silence behind it, so the radio has sent all of it before FlexDV unkeys
+            self.modulator.write(np.zeros(int(0.3 * 24000), dtype=np.float32))
             self.status.detail = "Repeater wake-up sent: listening for the repeater; key again when it is up"
             self._woke_at = now
             self.release_ptt = True           # one slice can't hear while keyed: let the radio unkey
