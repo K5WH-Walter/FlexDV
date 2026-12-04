@@ -352,7 +352,13 @@ class DmrEngine(AmbeEngine):
         except (TypeError, ValueError):
             return 0.0
 
+    rekey_when_up = False
+
+    def repeater_heard_since(self, t: float) -> bool:
+        return self._t_ref is not None and self._t_ref_seen > t
+
     def _repeater_tx_start(self, src: int) -> None:
+        self.rekey_when_up = False
         now = time.monotonic()
         cc = self._cc_tx()
         self.mod = FskModulator(RRC_DMR, SPS, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
@@ -372,6 +378,7 @@ class DmrEngine(AmbeEngine):
             self.status.detail = "Repeater wake-up sent: listening for the repeater; key again when it is up"
             self._woke_at = now
             self.release_ptt = True           # one slice can't hear while keyed: let the radio unkey
+            self.rekey_when_up = True         # ...and key it again when the repeater is heard
             log.info("DMR repeater: no downlink heard in the last %.1f s; sent a wake-up (ID %d, colour code %d). "
                      "FlexDV unkeys now to listen; key again when the repeater is up.", TIMING_VALID_S, src, cc)
             return

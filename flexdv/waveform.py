@@ -133,6 +133,8 @@ class Waveform:
         self._saved_rit: tuple | None = None
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
+        self._rekey_handle = False                   # an xmit 1 of ours is in flight (DMR wake-up)
+        self._rekey_task = None
         self._dup: dict | None = None                # duplex transmit in progress: slice, rx/tx MHz, ready
         self.dup_error = ""
         self.split_slice: int | None = None       # satellite split: the uplink (TX) slice
@@ -260,6 +262,8 @@ class Waveform:
                 log.info("%s: transmission complete; unkeying so the slice can listen", engine.short)
                 engine.end_tx()
                 asyncio.ensure_future(self.api.command("xmit 0"))
+                if getattr(engine, "rekey_when_up", False):
+                    self._rekey_task = asyncio.ensure_future(self._rekey_when_up(engine, time.monotonic()))
             d = self._dup
             if d is not None and not d["ready"]:
                 out = np.zeros(len(samples), dtype=np.float32)   # no RF until the slice is on the input
@@ -763,6 +767,33 @@ class Waveform:
             log.warning("duplex: could not tune slice %s back to %.6f MHz (%08x %s)",
                         _letter(d["sid"]), d["rx"], code, msg)
 
+    async def _rekey_when_up(self, eng, woke: float, wait_s: float = 4.0) -> None:
+        """One press does it, as on a DMR radio: after the wake-up FlexDV unkeyed to listen
+        (one slice can't hear while keyed); when the repeater's downlink is heard it keys
+        the radio again and the press carries on as voice on the repeater's timing."""
+        while time.monotonic() - woke < wait_s + 1.0:
+            await asyncio.sleep(0.05)
+            if self.transmitting and time.monotonic() - woke > 0.5:
+                return                                # the operator keyed again meanwhile
+            if self.active_mode is None or self.engines.get(self.active_mode) is not eng:
+                return
+            up = eng.repeater_heard_since(woke)
+            if up and not self.transmitting:
+                log.info("%s: repeater is up; keying again for voice", eng.short)
+                eng.status.detail = "Repeater is up: transmitting (talk now)"
+                self._rekey_handle = True
+                code, msg = await self.api.command("xmit 1")
+                await asyncio.sleep(0.5)
+                self._rekey_handle = False
+                if code:
+                    log.warning("%s: the radio would not key again (%08x %s): press MOX now to talk",
+                                eng.short, code, msg)
+                    eng.status.detail = "Repeater is up: key now"
+                return
+        log.warning("%s: no downlink from the repeater within %.0f s of the wake-up; it may not have "
+                    "come up (check its log for 'Downlink Activate')", eng.short, wait_s)
+        eng.status.detail = "Repeater did not answer the wake-up"
+
     async def _abort_tx(self, why: str) -> None:
         eng = self.engines.get(self.active_mode) if self.active_mode else None
         log.warning("ending transmit: %s", why)
@@ -911,6 +942,9 @@ class Waveform:
             return
         handle = kv.get("tx_client_handle")
         slice_ = self.slices.get(self.split_slice if self.split_slice is not None else self.active_slice)
+        if handle is not None and self._rekey_handle and slice_ is not None and \
+                int(handle, 16) == (self.api.handle or -1):
+            handle = f"{slice_.client_handle:08x}"   # FlexDV's own re-key after a DMR wake-up
         if state == "PTT_REQUESTED" and (handle is None or slice_ is None or not slice_.tx
                                          or int(handle, 16) != slice_.client_handle):
             log.warning("PTT ignored: transmit slice is not FlexDV's slice %s (tx=%s, keyed by client %s, "

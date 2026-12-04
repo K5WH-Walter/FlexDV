@@ -1,4 +1,5 @@
 import asyncio
+import time
 import os
 os.environ.setdefault("FLEXDV_NO_USERDB_UPDATE", "1")   # no downloads from the tests
 import hashlib
@@ -2623,3 +2624,39 @@ def test_dmr_wakeup_press_sends_no_voice_and_asks_to_unkey(cfg):
     n = len(e.modulator)
     e.encode_voice(np.zeros(160, np.float32))
     assert len(e.modulator) == n                       # no voice queued behind the wake-up
+
+
+def test_dmr_one_press_rekeys_when_the_repeater_comes_up():
+    """K5WH: MMDVM logged 'Downlink Activate' on every press - every press was a wake-up,
+    because the window to key again was missed.  Now FlexDV keys again by itself as soon as
+    the repeater's downlink is heard, and gives up quietly if it never is."""
+    from types import SimpleNamespace
+
+    class Api:
+        handle = 0x1234
+        def __init__(self): self.cmds = []
+        async def command(self, c):
+            self.cmds.append(c)
+            return 0, ""
+
+    class Eng:
+        def __init__(self, up_after):
+            self.up_after, self.status, self.short = up_after, SimpleNamespace(detail=""), "DMR"
+        def repeater_heard_since(self, t):
+            return self.up_after is not None and time.monotonic() - t > self.up_after
+
+    async def run(up_after, operator_keys=False):
+        wf = Waveform.__new__(Waveform)
+        wf.api, wf.transmitting, wf._rekey_handle = Api(), False, False
+        e = Eng(up_after)
+        wf.engines, wf.active_mode = {"DMR": e}, "DMR"
+        if operator_keys:
+            async def key():
+                await asyncio.sleep(0.6)
+                wf.transmitting = True
+            asyncio.ensure_future(key())
+        await wf._rekey_when_up(e, time.monotonic(), wait_s=1.0)
+        return wf.api.cmds, e.status.detail
+    assert asyncio.run(run(0.3)) == (["xmit 1"], "Repeater is up: transmitting (talk now)")
+    assert asyncio.run(run(None)) == ([], "Repeater did not answer the wake-up")
+    assert asyncio.run(run(5.0, operator_keys=True))[0] == []
