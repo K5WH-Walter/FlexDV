@@ -2684,3 +2684,20 @@ def test_transmit_packet_can_carry_the_radio_timestamp(cfg):
     assert e.echo_radio_ts
     cfg.update({"dmr": {"rf": {"access": "simplex"}}})
     assert not e.echo_radio_ts
+
+
+def test_transmit_buffer_running_dry_is_counted(cfg, caplog):
+    """K5WH's MMDVM kept losing Fusion from the Flex: gaps when the modulator ran dry went out
+    silently.  They are now counted and logged at the end of the over."""
+    import logging
+    from flexdv.modes.m17 import M17Engine
+    e = M17Engine(WaveformContext(cfg))
+    e.start_tx()
+    e.modulator.clear()
+    e.modulator.write(np.zeros(300, np.float32))
+    e.tx_packet(np.zeros(128, np.float32))           # fed
+    e.tx_packet(np.zeros(128, np.float32))           # 172 left: fine
+    e.tx_packet(np.zeros(128, np.float32))           # 44 left: ran dry
+    with caplog.at_level(logging.WARNING):
+        e.end_tx()
+    assert e._tx_dry[0] == 1 and "ran dry 1 times" in caplog.text

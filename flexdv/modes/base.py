@@ -132,6 +132,7 @@ class ModeEngine:
         self._mic8k = np.zeros(0, dtype=np.float32)
         self.modulator.clear()
         self.transmitting, self._tx_ending = True, False
+        self._tx_dry, self._tx_fed = [0, 0], False
         self.status.state = "net-tx" if self.network_mode else "tx"
         self.release_ptt = False
         self.on_tx_start()
@@ -139,6 +140,11 @@ class ModeEngine:
     def end_tx(self) -> None:
         if self._tx_ending:
             return
+        dry = self._tx_dry or [0, 0]
+        if dry[0]:
+            log.warning("%s transmit buffer ran dry %d times this over (%.0f ms of gaps): microphone audio "
+                        "arrived late from the radio; a repeater may drop the signal at each gap",
+                        self.short, dry[0], 1000 * dry[1] / 24000)
         pk, ss, n = self._mic_stats
         if n:
             db = lambda v: 20 * np.log10(max(v, 1e-6))
@@ -152,6 +158,8 @@ class ModeEngine:
         self._tx_end_time = time.monotonic()
         self.on_tx_end()
 
+    _tx_dry = None
+    _tx_fed = False
     release_ptt = False                 # set by an engine whose transmission is complete (a wake-up)
 
     def tx_finished(self) -> bool:
@@ -241,6 +249,16 @@ class ModeEngine:
         test = self.ctx.config.get("radio", "tx_test", default="off")
         if test and test != "off":
             return self._test_signal(test, len(mic))
+        avail = len(self.modulator)
+        if self._tx_dry is None:
+            self._tx_dry = [0, 0]
+        if avail < len(mic) and not self._tx_ending and self._tx_fed:
+            # the modulator ran dry mid-over: the gap goes out as silence and shifts every later
+            # frame (a repeater modem tracking the frame spacing then declares the signal lost)
+            self._tx_dry[0] += 1
+            self._tx_dry[1] += len(mic) - avail
+        if avail:
+            self._tx_fed = True
         out = self.shape_tx(self.modulator.read(len(mic)))
         if len(out):
             self.diag["tx_peak"] = max(0.95 * self.diag["tx_peak"], float(np.max(np.abs(out))))

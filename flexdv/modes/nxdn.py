@@ -149,7 +149,7 @@ class NxdnEngine(AmbeEngine):
         self.mod = FskModulator(TX_TAPS, SPS, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
                                 invert=self.tx_inverted())
         self._tx_ambe, self._part = [], 0
-        pre = max(24, int(float(self._rf("preamble_ms", 200)) * 0.6))     # bytes of 0x5F, 600/s
+        pre = int(max(400.0, float(self._rf("preamble_ms", 400))) * 0.6)  # bytes of 0x5F, 600/s; >= 400 ms as Fusion
         hdr = N.header_frame(self._ran(), self._call)
         self.modulator.write(self.mod(self._symbols(bytes([SYNC_BYTE]) * pre + PREAMBLE + hdr)))
         self.status.detail = f"TX ID {self._call.src} -> TG {self._call.dst} (RAN {self._ran()})"

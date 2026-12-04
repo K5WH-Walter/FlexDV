@@ -99,7 +99,9 @@ class YsfEngine(AmbeEngine):
         self.mod = FskModulator(RRC_02, 5, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
                                 invert=self.tx_inverted())
         self._tx_ambe, self._fn = [], 0
-        pre = max(24, int(float(self._rf("preamble_ms", 200)) * 1.2))        # bytes of 0x77, 1200/s
+        # at least 400 ms: frames only leave in 100 ms pieces, and microphone audio from the
+        # radio arrives up to ~100 ms late; 200 ms ran dry and K5WH's MMDVM lost the frame spacing
+        pre = int(max(400.0, float(self._rf("preamble_ms", 400))) * 1.2)       # bytes of 0x77, 1200/s
         hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload(self._dest(), me))
         self.modulator.write(self.mod(Y.bytes_to_symbols(b"\x77" * pre + hdr)))
         self.status.detail = f"TX {me} (DG-ID {self._rf('dg_id_tx', 0)})"
