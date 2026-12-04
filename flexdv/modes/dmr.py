@@ -389,7 +389,8 @@ class DmrEngine(AmbeEngine):
         self._tx_ambe, self._n = [], 0
         off = self._timing_ms()
         self._tdma = {"q": deque(), "P": None, "p": 0, "b": [], "renders": [], "ending": False,
-                      "t_ref": self._t_ref, "off": off, "level": self.mod.level, "inv": self.mod.invert}
+                      "t_ref": self._t_ref, "off": off, "level": self.mod.level, "inv": self.mod.invert,
+                      "bursts0": self.diag.get("tdma_bursts", 0), "under0": self.diag.get("tdma_underruns", 0)}
         for _ in range(2):
             self._tdma["q"].append(D.data_burst(self._lc, cc, D.DT_VOICE_LC_HEADER))
         kind = "TG" if group else "private call to"
@@ -468,6 +469,10 @@ class DmrEngine(AmbeEngine):
         self.demod.abs0 = self._demod_count
         self._slot_last = None
         if self._tdma is not None:
+            d = self.diag
+            log.info("DMR repeater TX: %d bursts sent on the repeater's timing, %d frames empty (voice late)",
+                     d.get("tdma_bursts", 0) - self._tdma.get("bursts0", 0),
+                     d.get("tdma_underruns", 0) - self._tdma.get("under0", 0))
             self._tdma = None
             if self._cal is not None:
                 self._cal["end"] = time.monotonic()
@@ -517,8 +522,10 @@ class DmrEngine(AmbeEngine):
             if c.get("downlink", 0) >= 20:
                 self._cal_fail("only its own idle signal followed")
             else:
-                self._cal = None
-                log.info("DMR repeater: no downlink after our transmission; timing %.1f ms not judged", c["off"])
+                # we only key voice while the repeater's downlink is fresh, so a repeater
+                # that then went quiet did not take our bursts (K5WH: 'not judged' every
+                # time kept the search on 0.0 ms forever)
+                self._cal_fail("it went quiet during our transmission")
 
     # receive timing: radio packet arrival times -> when a downlink burst was on the air
     def rx_packet(self, samples: np.ndarray) -> np.ndarray:
