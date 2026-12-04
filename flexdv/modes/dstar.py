@@ -29,6 +29,15 @@ def _clean_call(s: str) -> str:
     return s.strip().upper()
 
 
+def _rpt_field(v: str) -> str:
+    """'W5HN B' / 'w5hn  b' -> 'W5HN   B': the module letter belongs in the 8th place."""
+    v = (v or "").upper().rstrip()
+    parts = v.split()
+    if len(parts) == 2 and len(parts[1]) == 1 and len(parts[0]) <= 7:
+        return parts[0].ljust(7) + parts[1]
+    return v[:8]
+
+
 class DstarEngine(AmbeEngine):
     short, name, config_key, profile = "DSTR", "D-STAR", "dstar", "DSTR"
     underlying = "DIGU"
@@ -68,6 +77,11 @@ class DstarEngine(AmbeEngine):
     def tx_header(self) -> D.Header:
         rpt1 = self._rf("rpt1", "") or ""
         rpt2 = self._rf("rpt2", "") or ""
+        if not rpt1.strip() and self.access() == "duplex":
+            # a repeater ignores a header addressed DIRECT (K5WH: heard fine, never repeated);
+            # use the repeater heard on this frequency
+            rpt1, rpt2 = self._rf("learned_rpt1", "") or "", self._rf("learned_rpt2", "") or ""
+        rpt1, rpt2 = _rpt_field(rpt1), _rpt_field(rpt2)
         repeater = bool(rpt1.strip())
         return D.Header(flags=bytes((0x40 if repeater else 0x00, 0, 0)),
                         rpt2=rpt2 if repeater else "DIRECT",
@@ -247,6 +261,23 @@ class DstarEngine(AmbeEngine):
         self.heard(my, _clean_call(h.ur))
         log.info("D-STAR header: MY %s/%s UR %s RPT1 %s RPT2 %s (rx polarity %s)", h.my1, h.my2, h.ur,
                  h.rpt1, h.rpt2, self.diag.get("rx_polarity", "?"))
+        self._learn_repeater(h)
+
+    def _learn_repeater(self, h: D.Header) -> None:
+        """In duplex, remember the repeater from its own transmissions: the RPT field with a
+        module letter (A-E) is the repeater, its gateway is the same callsign + G."""
+        if self.access() != "duplex":
+            return
+        mod = next((f for f in (h.rpt1, h.rpt2) if len(f) == 8 and f[7] in "ABCDE"
+                    and f.strip().upper() != "DIRECT" and f[:7].strip()), None)
+        if mod is None:
+            return
+        mod = mod.upper()
+        gw = mod[:7] + "G"
+        if (mod, gw) != (self._rf("learned_rpt1", ""), self._rf("learned_rpt2", "")):
+            self.ctx.config.update({"dstar": {"rf": {"learned_rpt1": mod, "learned_rpt2": gw}}})
+            log.info("D-STAR duplex: repeater %r heard; transmitting with RPT1 %r RPT2 %r "
+                     "(set RPT1/RPT2 on the D-STAR page to override)", mod, mod, gw)
 
     def _late_heard(self) -> None:
         if self._rx_header is None:

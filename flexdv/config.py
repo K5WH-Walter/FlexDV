@@ -104,6 +104,7 @@ DEFAULTS: dict[str, Any] = {
         "rf": {
             "rpt1": "",            # repeater callsign + module, e.g. "W5HN   B"
             "rpt2": "",            # gateway, e.g. "W5HN   G"
+            "learned_rpt1": "", "learned_rpt2": "",  # duplex with RPT1 blank: the repeater last heard
             "urcall": "CQCQCQ",
             "my_suffix": "",
             "message": "",         # 20-char slow-data text

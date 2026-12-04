@@ -2589,3 +2589,23 @@ def test_split_rejoin_leaves_an_unsplit_stream_alone():
             if wf._demux(pkt, smp, now):
                 changed += not np.array_equal(wf._splice(pkt, smp), smp)
     assert changed == 0                                  # downlink packets don't start quiet: untouched
+
+
+def test_dstar_duplex_addresses_the_repeater(cfg):
+    """K5WH: through a repeater the Flex was heard but never repeated - the header said
+    DIRECT.  In duplex FlexDV uses the repeater it has heard (or RPT1/RPT2 as typed)."""
+    from flexdv.modes.dstar import DstarEngine
+    from flexdv.modes import dstarlib as D
+    cfg.update({"dstar": {"rf": {"access": "duplex", "repeater_offset_khz": 5000}}})
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeAmbe()
+    e = DstarEngine(ctx)
+    assert e.tx_header().rpt1 == "DIRECT"                       # nothing heard yet
+    e._heard_header(D.Header(rpt2="W5HN   B", rpt1="W5HN   G", ur="CQCQCQ", my1="KD5ABC"))
+    h = e.tx_header()
+    assert (h.rpt1, h.rpt2, h.flags[0]) == ("W5HN   B", "W5HN   G", 0x40)
+    cfg.update({"dstar": {"rf": {"rpt1": "k5wh b", "rpt2": "K5WH G"}}})
+    h = e.tx_header()
+    assert (h.rpt1, h.rpt2) == ("K5WH   B", "K5WH   G")
+    cfg.update({"dstar": {"rf": {"access": "simplex", "rpt1": ""}}})
+    assert e.tx_header().rpt1 == "DIRECT"

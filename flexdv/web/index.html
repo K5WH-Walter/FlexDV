@@ -221,7 +221,7 @@
     <div data-show="dstar:rf">
       <p class="hint">Through the transverter to another D-STAR radio, a repeater or a hotspot. For simplex radio-to-radio, leave RPT1 and RPT2 blank (FlexDV sends DIRECT) and URCALL at CQCQCQ. The dial shows the D-STAR channel. To link a reflector through a repeater, set URCALL to something like <span class="mono">REF030CL</span>, key up once, then return to <span class="mono">CQCQCQ</span>. <span class="mono">       U</span> unlinks.</p>
       <div class="grid">
-        <label>RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
+        <label title="Blank in Duplex: FlexDV uses the repeater it last heard on the frequency.">RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
         <label>RPT2 (gateway)<input data-k="dstar.rf.rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
         <label>URCALL<input data-k="dstar.rf.urcall" maxlength="8"></label>
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
