@@ -394,7 +394,8 @@ class DmrEngine(AmbeEngine):
         off = self._timing_ms()
         self._tdma = {"q": deque(), "P": None, "p": 0, "b": [], "renders": [], "ending": False,
                       "t_ref": self._t_ref, "off": off, "level": self.mod.level, "inv": self.mod.invert,
-                      "bursts0": self.diag.get("tdma_bursts", 0), "under0": self.diag.get("tdma_underruns", 0)}
+                      "bursts0": self.diag.get("tdma_bursts", 0), "under0": self.diag.get("tdma_underruns", 0),
+                      "t0": time.monotonic()}
         for _ in range(2):
             self._tdma["q"].append(D.data_burst(self._lc, cc, D.DT_VOICE_LC_HEADER))
         kind = "TG" if group else "private call to"
@@ -435,6 +436,11 @@ class DmrEngine(AmbeEngine):
             if len(st["b"]) < 20 or not st["q"]:
                 return out                       # no RF until the burst timing is set
             b = min(st["b"])
+            bs = sorted(st["b"])
+            log.info("DMR repeater TX timing basis: downlink reference %.0f ms old, transmit clock from %d "
+                     "packets (earliest vs median arrival %.1f ms, vs 10th %.1f ms), first voice %.0f ms after key-up",
+                     1000 * (now - st["t_ref"]), len(bs), 1000 * (bs[len(bs) // 2] - b),
+                     1000 * (bs[len(bs) // 10] - b), 1000 * (now - st["t0"]))
             p0 = (st["t_ref"] + st["off"] / 1000.0 - b) * FS
             k = math.ceil((p + n + 2 * d0 - p0) / FRAME_SAMPLES)
             st["P"] = p0 + k * FRAME_SAMPLES
