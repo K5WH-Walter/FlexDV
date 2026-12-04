@@ -2331,28 +2331,28 @@ def test_satellite_split_roles_follow_the_tx_slice(cfg):
 
 
 def test_satellite_split_demux_finds_the_downlink():
-    """The radio interleaves both slices on one stream id: a pair of packets per block,
-    ~60 us apart.  The downlink is the wide-filter one, whichever comes first."""
+    """Both slices on one stream (double packet rate), in any order: the downlink is
+    the wide-filter audio."""
     from types import SimpleNamespace
     rng = np.random.default_rng(1)
     box = np.ones(9) / 9                              # ~2.6 kHz low-pass, like a 100-2800 Hz slice filter
-    for wide_first in (True, False):
-        wf = Waveform.__new__(Waveform)
+    wf = Waveform.__new__(Waveform)
+    wf._demux_reset()
+    picks, now, seq = [], 0.0, 0
+    for wide_parity in (0, 1):                        # whichever parity the radio gives the downlink
         wf._demux_reset()
-        picks = []
-        t = 0
-        for k in range(200):
-            wide = rng.standard_normal(128).astype(np.float32) * 0.5
-            narrow = np.convolve(rng.standard_normal(136), box, "valid")[:128].astype(np.float32) * 0.9
-            first, second = (wide, narrow) if wide_first else (narrow, wide)
-            for j, smp in enumerate((first, second)):
-                frac = t + j * 60_000_000 + int(rng.integers(0, 20_000_000))    # ps
-                pkt = SimpleNamespace(ts_int=1000 + frac // 10 ** 12, ts_frac=frac % 10 ** 12)
-                picks.append((wf._demux(pkt, smp), (j == 0) == wide_first))
-            t += 5_333_333_333
-        tail = picks[200:]
-        assert all(got == is_wide for got, is_wide in tail)
-
+        for k in range(600):
+            for par in (0, 1):
+                seq = (seq + 1) & 15
+                if rng.random() < 0.02:
+                    continue                          # a lost packet doesn't shift the parity
+                is_wide = (seq & 1) == wide_parity
+                smp = (rng.standard_normal(128).astype(np.float32) * 0.5 if is_wide else
+                       np.convolve(rng.standard_normal(136), box, "valid")[:128].astype(np.float32) * 0.9)
+                now += 128 / 24000 / 2                # twice the one-slice packet rate
+                picks.append((wf._demux(SimpleNamespace(seq=seq), smp, now), is_wide, k))
+        assert all(got == want for got, want, k in picks if k > 100)
+        picks.clear()
 
 def test_full_duplex_keeps_decoding_while_transmitting(cfg):
     import time as _t
@@ -2406,17 +2406,18 @@ def test_filter_put_back_when_another_program_narrows_it(cfg, caplog):
     assert fixes == 4 and "keeps setting slice A's filter to 300..3000 Hz" in caplog.text
 
 
-def test_satellite_split_demux_does_not_flap_on_equal_filters():
+def test_satellite_split_single_stream_drops_nothing():
+    """K5WH's SO-131 test: the radio sent only the downlink (normal rate), sometimes a
+    few packets back to back.  v0.11.0 took those for pairs and dropped half: holes
+    in the audio, D-STAR never locked.  Every packet must get through."""
     from types import SimpleNamespace
     rng = np.random.default_rng(2)
     wf = Waveform.__new__(Waveform)
     wf._demux_reset()
-    t, picks = 0, []
-    for k in range(400):
-        for j in range(2):
-            frac = t + j * 60_000_000
-            pkt = SimpleNamespace(ts_int=frac // 10 ** 12, ts_frac=frac % 10 ** 12)
-            picks.append(wf._demux(pkt, rng.standard_normal(128).astype(np.float32)))
-        t += 5_333_333_333
-    changes = sum(1 for a, b in zip(picks[60::2], picks[62::2]) if a != b)
-    assert changes == 0
+    now, kept, total = 0.0, 0, 0
+    for k in range(3000):
+        now += 128 / 24000 * (0.05 if k % 50 < 6 else 1.0)    # bursts of back-to-back packets
+        pkt = SimpleNamespace(ts_int=0, ts_frac=int(now * 1e12))
+        kept += wf._demux(pkt, (rng.standard_normal(128) * 0.5).astype(np.float32), now)
+        total += 1
+    assert kept == total

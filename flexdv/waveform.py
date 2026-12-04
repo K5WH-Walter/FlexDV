@@ -22,6 +22,11 @@ TX_TIMEOUT_S = 180          # hard limit on one transmission
 
 
 SPLIT_UPLINK_FILTER = (100, 2800)
+PACKETS_PER_S = 24000 / 128          # receive packets per second from one slice
+_HANN128 = np.hanning(128).astype(np.float32)
+_F128 = np.fft.rfftfreq(128, 1 / 24000)
+_HI_BINS = _F128 >= 4000
+_LO_BINS = (_F128 >= 200) & (_F128 < 4000)
 # SmartSDR's built-in modes; any other slice mode is a waveform (FlexDV's or another one)
 RADIO_MODES = {"USB", "LSB", "AM", "SAM", "FM", "NFM", "DFM", "CW", "DIGU", "DIGL", "RTTY"}
 
@@ -487,48 +492,66 @@ class Waveform:
         asyncio.ensure_future(self._restore_split_slice())
 
     def _demux_reset(self) -> None:
-        self._dmx_last: tuple[int, int] | None = None
-        self._dmx_idx = 0
-        self._dmx_hf = [0.0, 0.0]
-        self._dmx_n = [0, 0]
-        self._dmx_down = 0
-        self._dmx_known = False
-        self._dmx_paired = 0.0
+        from collections import deque
+        self._dmx_times: deque = deque(maxlen=800)
+        self._dmx_par = [1.0, 1.0]                    # energy >4 kHz / <4 kHz, per sequence-number parity
+        self._dmx_cnt = [0, 0]
+        self._dmx_down_par = 1
+        self._dmx_dual = False
+        self._dmx_down = 0                            # (for the status page) 1 = downlink found by content
+        self._dmx_dropped = 0
+        self._dmx_warned = 0.0
 
-    def _demux(self, pkt, samples) -> bool:
-        """True if this receive packet is the downlink slice's.  With two slices in the
-        mode the radio sends a pair of packets per 5.3 ms block on the same stream id,
-        microseconds apart; the downlink is the one with the wide filter."""
-        ts = (pkt.ts_int, pkt.ts_frac)
-        last = self._dmx_last
-        near = last is not None and ts[0] - last[0] in (0, 1) and \
-            0 <= (ts[0] - last[0]) * 10 ** 12 + ts[1] - last[1] < 10 ** 9      # < 1 ms
-        idx = 1 if (near and self._dmx_idx == 0) else 0
-        self._dmx_last, self._dmx_idx = ts, idx
-        if idx == 1:
-            self._dmx_paired = time.monotonic()
-        elif time.monotonic() - self._dmx_paired > 0.5:
-            return True                              # one stream only: it is the downlink
-        if len(samples) > 8:
-            p = float(np.mean(samples ** 2)) + 1e-12
-            hf = float(np.mean(np.diff(samples) ** 2)) / p    # high-frequency share
-            self._dmx_hf[idx] = 0.97 * self._dmx_hf[idx] + 0.03 * hf
-            self._dmx_n[idx] += 1
-            if min(self._dmx_n) > 30:
-                cur, other = self._dmx_down, 1 - self._dmx_down
-                # change only on clear evidence (the wide downlink filter has far more
-                # high-frequency noise); with both filters alike, keep what was found
-                if self._dmx_hf[other] > 1.25 * self._dmx_hf[cur]:
-                    self._dmx_down, self._dmx_known = other, True
-                    log.info("satellite split: downlink audio is packet %d of each pair", other + 1)
-                elif not self._dmx_known and self._dmx_hf[cur] > 1.25 * self._dmx_hf[other]:
-                    self._dmx_known = True
-                    log.info("satellite split: downlink audio is packet %d of each pair", cur + 1)
-                elif not self._dmx_known and min(self._dmx_n) == 400:
-                    log.warning("satellite split: can't tell the two slices' audio apart; check that the downlink "
-                                "slice's filter is wide (%s) and the uplink's narrow (%d..%d Hz)",
-                                "200..10000 Hz", *SPLIT_UPLINK_FILTER)
-        return idx == self._dmx_down
+    def _demux(self, pkt, samples, now: float | None = None) -> bool:
+        """True if this receive packet is the downlink slice's.
+
+        With two slices in the mode the radio may send both slices' audio on the one
+        stream id (K5WH's raw capture: twice the packet rate), or only one (his SO-131
+        test: the normal rate).  v0.11.0 paired packets by timestamp, but the radio
+        also sends single-stream packets back to back, so it dropped real downlink
+        audio (4-7 packet holes; D-STAR lost sync).  Now: at the normal packet rate every
+        packet is the downlink; at double rate each packet is judged by its own sound
+        (the downlink's wide filter gives far more high-frequency noise than the
+        uplink's 100-2800 Hz)."""
+        now = time.monotonic() if now is None else now
+        t = self._dmx_times
+        t.append(now)
+        while t and now - t[0] > 0.5:
+            t.popleft()
+        dual = len(t) > 0.75 * PACKETS_PER_S          # 0.5 s: one slice ~94 packets, two ~188
+        if dual != self._dmx_dual:
+            self._dmx_dual = dual
+            log.info("satellite split: the radio is sending %s", "both slices' audio (one packet each per block); "
+                     "picking the downlink by its wide filter" if dual else "one slice's audio: all of it is the downlink")
+        par = int(getattr(pkt, "seq", 0)) & 1
+        if len(samples) >= 128:
+            spec = np.abs(np.fft.rfft(samples[:128] * _HANN128)) ** 2
+            hf = float(spec[_HI_BINS].sum() / (spec[_LO_BINS].sum() + 1e-12))
+            self._dmx_par[par] = 0.95 * self._dmx_par[par] + 0.05 * min(hf, 20.0)
+            self._dmx_cnt[par] += 1
+        if not dual:
+            return True
+        # Both slices share one packet counter and alternate, so the parity of the VITA
+        # sequence number says which slice a packet is (K5WH's capture: downlink odd 558/558,
+        # uplink even 558/558).  Which parity is the downlink is decided from many packets:
+        # energy above 4 kHz / below it, 300-3000 Hz slice 0.08, wide slice 1.47, a D-STAR
+        # downlink 5.3.
+        a, b = self._dmx_par[self._dmx_down_par], self._dmx_par[1 - self._dmx_down_par]
+        if min(self._dmx_cnt) > 40 and b > 2.0 * a:
+            self._dmx_down_par = 1 - self._dmx_down_par
+            log.info("satellite split: downlink audio is in the %s-numbered packets",
+                     "odd" if self._dmx_down_par else "even")
+        hi, lo = max(self._dmx_par), min(self._dmx_par)
+        if min(self._dmx_cnt) > 200 and hi < 3.0 * lo and now - self._dmx_warned > 30:
+            self._dmx_warned = now
+            log.warning("satellite split: can't tell the two slices' audio apart; check that the downlink "
+                        "slice's filter is wide (200..10000 Hz) and the uplink's narrow (%d..%d Hz)",
+                        *SPLIT_UPLINK_FILTER)
+        down = par == self._dmx_down_par
+        if not down:
+            self._dmx_dropped += 1
+        self._dmx_down = 1
+        return down
 
     def _set_active(self, sid: int | None, mode: str | None) -> None:
         if self.split_slice is not None and (mode is None or mode != self.active_mode):
@@ -906,4 +929,4 @@ class Waveform:
                     "downlink": self.active_slice, "uplink": self.split_slice,
                     "downlink_mhz": s.rf_mhz if s else None,
                     "uplink_mhz": self.slices[self.split_slice].rf_mhz if self.split_slice in self.slices else None,
-                    "downlink_packet": self._dmx_down + 1}}
+                    "both_slices_streamed": self._dmx_dual}}
