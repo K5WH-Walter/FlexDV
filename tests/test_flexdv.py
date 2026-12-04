@@ -2459,3 +2459,59 @@ def test_filter_sweep_catches_mode_plus_filter_from_another_program(cfg):
         await wf.stop()
         return radio.commands.count("filt 0 200 10000") - n0
     assert asyncio.run(go()) >= 1
+
+
+def test_satellite_split_rejoins_the_downlink_block(cfg):
+    """SO-131 split: the radio cuts each 128-sample downlink block at sample 16 and sends
+    the first 16 at the head of the preceding (uplink-parity) packet, the rest in the
+    downlink packet behind 16 quiet samples (K5WH's captures).  Taking only the downlink
+    packets left a hole in every block and D-STAR never synced; rejoined, it decodes."""
+    from types import SimpleNamespace
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"rf": {"my_suffix": "SAT"}}})
+    bb = _dstar_air(cfg, 120)
+    rng = np.random.default_rng(3)
+    y = np.real(FmSubcarrier(fc=5000.0, hz_per_unit=1200.0, amp=0.6).modulate_iq(bb)).astype(np.float32)
+    y = np.concatenate([np.zeros(24000 * 4, np.float32), y, np.zeros(4000, np.float32)])  # 4 s to see two streams
+    y = (y + 0.02 * rng.standard_normal(len(y))).astype(np.float32)
+    fade = np.exp(-np.arange(112) / 8.0).astype(np.float32)
+    results = {}
+    for rejoin in (False, True):
+        wf = Waveform.__new__(Waveform)
+        wf._demux_reset()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeAmbe()
+        rx = DstarEngine(ctx)
+        seq, now = 0, 0.0
+        for i in range(0, len(y) - 127, 128):
+            blk = y[i:i + 128]
+            other = np.concatenate([blk[:16], blk[15] * fade])               # uplink parity: head + fade-out
+            down = np.concatenate([1e-3 * rng.standard_normal(16).astype(np.float32), blk[16:]])
+            for smp in (other, down):
+                seq = (seq + 1) & 15
+                now += 128 / 24000 / 2
+                pkt = SimpleNamespace(seq=seq)
+                if wf._demux(pkt, smp, now):
+                    rx.demodulate(rx.shape_rx(wf._splice(pkt, smp) if rejoin else smp))
+        rx.flush_decoder()
+        results[rejoin] = (len(ctx.ambe.dev.decoded), rx.status.last_heard)
+    assert results[False][0] < 10                       # the v0.11.3 behaviour: holes, (almost) nothing
+    assert results[True][0] >= 110 and results[True][1] == "K5WH/SAT"
+
+
+def test_split_rejoin_leaves_an_unsplit_stream_alone():
+    from types import SimpleNamespace
+    rng = np.random.default_rng(4)
+    wf = Waveform.__new__(Waveform)
+    wf._demux_reset()
+    now, seq, changed = 0.0, 0, 0
+    for k in range(1500):
+        for wide in (False, True):
+            seq = (seq + 1) & 15
+            now += 128 / 24000 / 2
+            smp = (rng.standard_normal(128) * (0.5 if wide else 0.05)).astype(np.float32)
+            pkt = SimpleNamespace(seq=seq)
+            if wf._demux(pkt, smp, now):
+                changed += not np.array_equal(wf._splice(pkt, smp), smp)
+    assert changed == 0                                  # downlink packets don't start quiet: untouched

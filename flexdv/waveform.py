@@ -22,6 +22,7 @@ TX_TIMEOUT_S = 180          # hard limit on one transmission
 
 
 SPLIT_UPLINK_FILTER = (100, 2800)
+SPLIT_HEAD = 16                     # samples of each downlink block the radio sends in the other packet
 PACKETS_PER_S = 24000 / 128          # receive packets per second from one slice
 _HANN128 = np.hanning(128).astype(np.float32)
 _F128 = np.fft.rfftfreq(128, 1 / 24000)
@@ -229,7 +230,7 @@ class Waveform:
         if direction == "rx":
             if self.split_slice is not None:
                 if self._demux(pkt, samples):
-                    out = engine.rx_packet(samples)       # downlink: decode it, full duplex
+                    out = engine.rx_packet(self._splice(pkt, samples))   # downlink: decode it, full duplex
                 else:
                     out = np.zeros(len(samples), dtype=np.float32)   # uplink slice: silence
             else:
@@ -507,6 +508,9 @@ class Waveform:
         self._dmx_down = 0                            # (for the status page) 1 = downlink found by content
         self._dmx_dropped = 0
         self._dmx_warned = 0.0
+        self._dmx_head = None                         # (seq, first samples) of the last uplink-parity packet
+        self._dmx_quiet = 1.0                         # EMA: downlink packets' head level / body level (1 = not split)
+        self._dmx_spliced = 0
 
     def _demux(self, pkt, samples, now: float | None = None) -> bool:
         """True if this receive packet is the downlink slice's.
@@ -559,8 +563,33 @@ class Waveform:
         down = par == self._dmx_down_par
         if not down:
             self._dmx_dropped += 1
+            self._dmx_head = (int(getattr(pkt, "seq", 0)) & 15, samples[:SPLIT_HEAD].copy())
         self._dmx_down = 1
         return down
+
+    def _splice(self, pkt, samples: np.ndarray) -> np.ndarray:
+        """Put back the start of a downlink block that the radio sent in the other packet.
+
+        In split mode the radio's 128-sample downlink block is cut at sample 16: samples
+        0-15 come at the head of the preceding (other-parity) packet and the downlink
+        packet's own first 16 are near silence (K5WH's SO-131 captures, all three).
+        Dropping the other packet left a 16-sample hole in every block - a click every
+        5.3 ms - and D-STAR never found a sync (126 of ~150 voice frames decode with the
+        head put back, none without).  Only done while the downlink packets really do
+        start quiet, so a firmware that doesn't split the block is left alone."""
+        if not self._dmx_dual or len(samples) <= 2 * SPLIT_HEAD:
+            return samples
+        head = float(np.sqrt(np.mean(samples[:SPLIT_HEAD] ** 2)))
+        body = float(np.sqrt(np.mean(samples[SPLIT_HEAD:] ** 2))) + 1e-9
+        self._dmx_quiet = 0.95 * self._dmx_quiet + 0.05 * min(head / body, 1.0)
+        prev, self._dmx_head = self._dmx_head, None
+        seq = int(getattr(pkt, "seq", 0)) & 15
+        if prev is None or prev[0] != (seq - 1) & 15 or self._dmx_quiet > 0.2:
+            return samples
+        out = samples.copy()
+        out[:SPLIT_HEAD] = prev[1]
+        self._dmx_spliced += 1
+        return out
 
     def _set_active(self, sid: int | None, mode: str | None) -> None:
         if self.split_slice is not None and (mode is None or mode != self.active_mode):
@@ -949,4 +978,4 @@ class Waveform:
                     "downlink": self.active_slice, "uplink": self.split_slice,
                     "downlink_mhz": s.rf_mhz if s else None,
                     "uplink_mhz": self.slices[self.split_slice].rf_mhz if self.split_slice in self.slices else None,
-                    "both_slices_streamed": self._dmx_dual}}
+                    "both_slices_streamed": self._dmx_dual, "blocks_rejoined": self._dmx_spliced}}
