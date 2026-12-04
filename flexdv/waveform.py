@@ -3,6 +3,7 @@ slice audio between the radio and the active mode engine."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import time
 from dataclasses import dataclass, field
@@ -135,6 +136,8 @@ class Waveform:
         self._saved_offset: tuple | None = None
         self._rekey_handle = False                   # an xmit 1 of ours is in flight (DMR wake-up)
         self._rekey_task = None
+        self._txrate = {"n": 0, "pts": []}       # transmit packet clock, measured per over
+        self._rxrate = {"n": 0, "pts": collections.deque()}   # receive clock, last 10 s before key-up
         self._dup: dict | None = None                # duplex transmit in progress: slice, rx/tx MHz, ready
         self.dup_error = ""
         self.split_slice: int | None = None       # satellite split: the uplink (TX) slice
@@ -243,6 +246,12 @@ class Waveform:
                 else:
                     out = np.zeros(len(samples), dtype=np.float32)   # uplink slice: silence
             else:
+                if not self.transmitting:
+                    q = self._rxrate
+                    q["n"] += len(samples)
+                    q["pts"].append((time.monotonic(), q["n"]))
+                    while q["pts"] and q["pts"][-1][0] - q["pts"][0][0] > 10.0:
+                        q["pts"].popleft()
                 out = engine.rx_packet(samples)
                 if self.transmitting:
                     return                  # freedv-flex sends no receive audio while transmitting
@@ -264,6 +273,9 @@ class Waveform:
                 asyncio.ensure_future(self.api.command("xmit 0"))
                 if getattr(engine, "rekey_when_up", False):
                     self._rekey_task = asyncio.ensure_future(self._rekey_when_up(engine, time.monotonic()))
+            r = self._txrate
+            r["n"] += len(samples)
+            r["pts"].append((time.monotonic(), r["n"]))
             d = self._dup
             if d is not None and not d["ready"]:
                 out = np.zeros(len(samples), dtype=np.float32)   # no RF until the slice is on the input
@@ -798,6 +810,37 @@ class Waveform:
                     "come up (check its log for 'Downlink Activate')", eng.short, wait_s)
         eng.status.detail = "Repeater did not answer the wake-up"
 
+    def _report_txrate(self, short: str) -> None:
+        """How fast the radio really takes transmit audio.  Packets arrive in bursts, so take
+        the earliest-arriving packets (lowest arrival - samples/24000) at each end of the over.
+        K5WH: an MMDVM repeater loses Fusion after one frame and DMR within seconds, while
+        M17 and D-STAR hold - the signature of a transmit sample rate off by several 100 ppm."""
+        rx = self._clock(getattr(self, "_rx_before", []))
+        tx = self._clock(self._txrate["pts"])
+        if tx is None:
+            return
+        rate, span = tx
+        log.info("%s transmit audio clock: %.1f samples/s over %.1f s (%+.0f ppm from 24000)%s; "
+                 "an MMDVM repeater holds Fusion only within about +-400 ppm, DMR +-700, M17 +-1000",
+                 short, rate, span, (rate / 24000.0 - 1) * 1e6,
+                 "" if rx is None else f"; receive clock before key-up {rx[0]:.1f} ({(rx[0] / 24000.0 - 1) * 1e6:+.0f} ppm)")
+
+    @staticmethod
+    def _clock(pts):
+        pts = list(pts)
+        if len(pts) < 400:
+            return None
+        t = np.array([a for a, _ in pts])
+        n = np.array([b for _, b in pts], dtype=float)
+        span = t[-1] - t[0]
+        if span < 4:
+            return None
+        head, tail = t - t[0] < 1.5, t > t[-1] - 1.5
+        lag = t - n / 24000.0
+        i0 = np.flatnonzero(head)[np.argmin(lag[head])]
+        i1 = np.flatnonzero(tail)[np.argmin(lag[tail])]
+        return (n[i1] - n[i0]) / (t[i1] - t[i0]), t[i1] - t[i0]
+
     async def _abort_tx(self, why: str) -> None:
         eng = self.engines.get(self.active_mode) if self.active_mode else None
         log.warning("ending transmit: %s", why)
@@ -939,6 +982,7 @@ class Waveform:
         if state == "READY":
             if self.transmitting:
                 log.info("%s back to receive", eng.short)
+                self._report_txrate(eng.short)
             self.transmitting = False
             if self._dup is not None:
                 asyncio.ensure_future(self._dup_unkey())
@@ -964,6 +1008,9 @@ class Waveform:
             self._tx_sent = 0
             self._tx_done_logged = False
             self._warned_nomic = False
+            self._txrate = {"n": 0, "pts": []}
+            self._rx_before = list(self._rxrate["pts"])
+            self._rxrate = {"n": 0, "pts": collections.deque()}
             khz = float(eng.repeater_offset_khz()) if self.split_slice is None else 0.0
             s = self.slices.get(self.active_slice)
             if khz and s is not None and s.rf_mhz and self._dup is None:
