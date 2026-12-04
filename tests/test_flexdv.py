@@ -2377,3 +2377,46 @@ def test_full_duplex_keeps_decoding_while_transmitting(cfg):
         eng.flush_decoder()
         eng.deactivate()
         assert (eng.diag["voice_bursts"] > 15) == fdx
+
+
+def test_filter_put_back_when_another_program_narrows_it(cfg, caplog):
+    """K5WH: the S.A.T controller set the D-STAR downlink slice to 300-3000 Hz: nothing decoded."""
+    import logging
+    from flexdv.modes.dmr import DmrEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=436.888000 in_use=1")
+        await asyncio.sleep(0.3)
+        n0 = radio.commands.count("filt 0 200 10000")
+        radio.status("slice 0 filter_lo=200 filter_hi=10000")          # FlexDV's own: left alone
+        await asyncio.sleep(0.1)
+        for _ in range(6):                                            # someone keeps narrowing it
+            radio.status("slice 0 filter_lo=300 filter_hi=3000")
+            await asyncio.sleep(0.7)
+        await wf.stop()
+        return radio.commands.count("filt 0 200 10000") - n0
+    with caplog.at_level(logging.INFO):
+        fixes = asyncio.run(go())
+    assert fixes == 4 and "keeps setting slice A's filter to 300..3000 Hz" in caplog.text
+
+
+def test_satellite_split_demux_does_not_flap_on_equal_filters():
+    from types import SimpleNamespace
+    rng = np.random.default_rng(2)
+    wf = Waveform.__new__(Waveform)
+    wf._demux_reset()
+    t, picks = 0, []
+    for k in range(400):
+        for j in range(2):
+            frac = t + j * 60_000_000
+            pkt = SimpleNamespace(ts_int=frac // 10 ** 12, ts_frac=frac % 10 ** 12)
+            picks.append(wf._demux(pkt, rng.standard_normal(128).astype(np.float32)))
+        t += 5_333_333_333
+    changes = sum(1 for a, b in zip(picks[60::2], picks[62::2]) if a != b)
+    assert changes == 0

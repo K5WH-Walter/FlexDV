@@ -122,6 +122,8 @@ class Waveform:
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
         self.split_slice: int | None = None       # satellite split: the uplink (TX) slice
+        self._filter_fixes: dict[int, list] = {}
+        self._filter_warned: dict[int, float] = {}
         self._split_saved: dict | None = None
         self._demux_reset()
         self.daxiq_note = ""
@@ -319,9 +321,10 @@ class Waveform:
         if "filter_lo" in kv or "filter_hi" in kv:
             if not (self._split_saved is not None and self._split_saved["sid"] == sid):
                 s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
+            lo_hi = (kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi))
             if sid == self.active_slice:
-                log.info("slice %d filter now %s .. %s Hz", sid, kv.get("filter_lo", s.filter_lo),
-                         kv.get("filter_hi", s.filter_hi))
+                log.info("slice %d filter now %s .. %s Hz", sid, *lo_hi)
+            self._filter_check(sid, lo_hi, kv.get("mode"))
         if kv.get("in_use") == "0":
             s.in_use = False
             self._check_conflicts()
@@ -361,6 +364,51 @@ class Waveform:
                 if self.split_slice is not None:
                     self._leave_split("the downlink slice left the mode")
                 self._set_active(None, None)
+
+    # ---- filters other programs change ------------------------------------------------
+    def _filter_check(self, sid: int, lo_hi, mode_in_status) -> None:
+        """K5WH: the S.A.T controller (a second SmartSDR client) put the downlink slice
+        back to 300-3000 Hz; FlexDV's signal sits at +5 kHz in the slice audio, so nothing
+        decoded.  Put the filter FlexDV needs back, but don't fight another program."""
+        if self.active_mode is None or mode_in_status is not None:
+            return                       # a mode change is followed by FlexDV's own setup
+        try:
+            lo, hi = int(float(lo_hi[0])), int(float(lo_hi[1]))
+        except (TypeError, ValueError):
+            return
+        eng = self.engines[self.active_mode]
+        if sid == self.active_slice:
+            want = tuple(eng.rx_filter)
+            bad = hi < want[1] - 1500 or lo > want[0] + 600
+        elif sid == self.split_slice:
+            want = SPLIT_UPLINK_FILTER
+            bad = hi > want[1] + 700
+        else:
+            return
+        if not bad:
+            return
+        now = time.monotonic()
+        hist = [t for t in self._filter_fixes.get(sid, []) if now - t < 60]
+        letter = chr(ord("A") + sid) if 0 <= sid < 26 else str(sid)
+        if len(hist) >= 4:
+            if now - self._filter_warned.get(sid, 0.0) > 60:
+                self._filter_warned[sid] = now
+                log.warning("another program keeps setting slice %s's filter to %d..%d Hz (the satellite "
+                            "controller or SmartSDR?). %s needs %d..%d Hz on this slice%s: set it there, or "
+                            "stop that program changing the filter.", letter, lo, hi, eng.short, want[0], want[1],
+                            " (downlink: its signal is at +5 kHz in the slice audio)" if sid == self.active_slice
+                            else " (uplink: a narrow filter tells its audio apart from the downlink's)")
+            return
+        hist.append(now)
+        self._filter_fixes[sid] = hist
+        log.info("slice %s filter was changed to %d..%d Hz; setting %d..%d Hz again for %s %s", letter, lo, hi,
+                 want[0], want[1], eng.short, "downlink" if sid == self.active_slice and self.split_slice is not None
+                 else "uplink" if sid == self.split_slice else "")
+
+        async def fix():
+            await asyncio.sleep(0.5)
+            await self.api.command(f"filt {sid} {want[0]} {want[1]}")
+        asyncio.ensure_future(fix())
 
     # ---- satellite split: receive one slice (downlink), transmit another (uplink) ----
     def _split_pair(self) -> tuple[int, int] | None:
@@ -444,6 +492,7 @@ class Waveform:
         self._dmx_hf = [0.0, 0.0]
         self._dmx_n = [0, 0]
         self._dmx_down = 0
+        self._dmx_known = False
         self._dmx_paired = 0.0
 
     def _demux(self, pkt, samples) -> bool:
@@ -466,10 +515,19 @@ class Waveform:
             self._dmx_hf[idx] = 0.97 * self._dmx_hf[idx] + 0.03 * hf
             self._dmx_n[idx] += 1
             if min(self._dmx_n) > 30:
-                down = 0 if self._dmx_hf[0] >= self._dmx_hf[1] else 1
-                if down != self._dmx_down:
-                    log.info("satellite split: downlink audio is packet %d of each pair", down + 1)
-                    self._dmx_down = down
+                cur, other = self._dmx_down, 1 - self._dmx_down
+                # change only on clear evidence (the wide downlink filter has far more
+                # high-frequency noise); with both filters alike, keep what was found
+                if self._dmx_hf[other] > 1.25 * self._dmx_hf[cur]:
+                    self._dmx_down, self._dmx_known = other, True
+                    log.info("satellite split: downlink audio is packet %d of each pair", other + 1)
+                elif not self._dmx_known and self._dmx_hf[cur] > 1.25 * self._dmx_hf[other]:
+                    self._dmx_known = True
+                    log.info("satellite split: downlink audio is packet %d of each pair", cur + 1)
+                elif not self._dmx_known and min(self._dmx_n) == 400:
+                    log.warning("satellite split: can't tell the two slices' audio apart; check that the downlink "
+                                "slice's filter is wide (%s) and the uplink's narrow (%d..%d Hz)",
+                                "200..10000 Hz", *SPLIT_UPLINK_FILTER)
         return idx == self._dmx_down
 
     def _set_active(self, sid: int | None, mode: str | None) -> None:
