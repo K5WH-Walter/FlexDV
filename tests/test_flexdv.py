@@ -2071,7 +2071,7 @@ def test_dmr_repeater_wakes_a_quiet_repeater(cfg):
 
 
 def test_dmr_repeater_keeps_its_talkgroup(cfg):
-    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "talkgroup": 3148,
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "talkgroup": 3148, "color_code": 3,
                                                                "learned_cc": 3, "learned_tg": 91}}})
     e, _ = _rpt_engine(cfg)
     assert e._target() == (3148, True) and e._cc_tx() == 3
@@ -2660,3 +2660,11 @@ def test_dmr_one_press_rekeys_when_the_repeater_comes_up():
     assert asyncio.run(run(0.3)) == (["xmit 1"], "Repeater is up: transmitting (talk now)")
     assert asyncio.run(run(None)) == ([], "Repeater did not answer the wake-up")
     assert asyncio.run(run(5.0, operator_keys=True))[0] == []
+
+
+def test_dmr_repeater_uses_the_colour_code_set_on_the_page(cfg):
+    cfg.update({"dmr": {"rf": {"access": "repeater", "color_code": 3, "follow_heard": True, "learned_cc": 1}}})
+    e, _ = _rpt_engine(cfg)
+    assert e._cc_tx() == 3
+    cfg.update({"dmr": {"rf": {"access": "simplex"}}})
+    assert e._cc_tx() == 1                       # simplex still follows the station heard

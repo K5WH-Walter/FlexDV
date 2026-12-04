@@ -419,7 +419,20 @@
 const TABS = [["status","Status"],["heard","Heard"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
               ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"],["diag","Diagnostics"]];
 const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", M17:"m17"};
-let cfg = null, dirty = false;
+let cfg = null, dirty = false, loaded = null;
+// Only what was changed on this page is saved.  Sending the whole page wrote back stale
+// values FlexDV keeps itself (learned colour code, timing search...): K5WH's repeater
+// colour code went from 3 back to 1 on a Save.
+function changes(now, was) {
+  if (typeof now !== "object" || now === null || Array.isArray(now))
+    return JSON.stringify(now) === JSON.stringify(was) ? undefined : now;
+  const out = {};
+  for (const k of Object.keys(now)) {
+    const d = changes(now[k], was && typeof was === "object" ? was[k] : undefined);
+    if (d !== undefined) out[k] = d;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const get = (o, path) => path.split(".").reduce((a, k) => a == null ? a : a[k], o);
@@ -576,14 +589,15 @@ function showTgName() {
 }
 
 $("#save").onclick = async () => {
-  const body = structuredClone(cfg);
+  const body = changes(cfg, loaded) || {};
+  body.dmr = body.dmr || {}; body.dmr.network = body.dmr.network || {};
   body.dmr.network.password = $("#bm-pw").value;   // blank keeps the stored one
   body.dmr.network.tgif_password = $("#tgif-pw").value;
   delete body.dmr.network.password_set; delete body.dmr.network.tgif_password_set;
   const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const j = await r.json();
   if (!r.ok) return msg((j.errors || ["Save failed"]).join(" "), "err");
-  cfg = j.config; dirty = false; $("#bm-pw").value = ""; $("#tgif-pw").value = ""; render(); msg("Saved. Network link refreshed.", "ok");
+  cfg = j.config; loaded = structuredClone(cfg); dirty = false; $("#bm-pw").value = ""; $("#tgif-pw").value = ""; render(); msg("Saved. Network link refreshed.", "ok");
 };
 
 $("#ambe-scan").onclick = async () => { $("#ambe-state").textContent = "searching...";
@@ -713,7 +727,7 @@ $("#db-update").onclick = async () => { $("#db-update").disabled = true; $("#db-
 $("#heard-clear").onclick = async () => { await fetch("/api/heard/clear", {method: "POST"}); heardSig = ""; pollHeard(); };
 setInterval(pollHeard, 1000);
 
-(async () => { cfg = await (await fetch("/api/config")).json(); render(); poll(); loadLog(); pollHeard(); })();
+(async () => { cfg = await (await fetch("/api/config")).json(); loaded = structuredClone(cfg); render(); poll(); loadLog(); pollHeard(); })();
 window.onbeforeunload = () => dirty ? "Unsaved changes" : undefined;
 </script>
 </body>

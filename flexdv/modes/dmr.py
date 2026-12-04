@@ -261,6 +261,10 @@ class DmrEngine(AmbeEngine):
 
     def _cc_tx(self) -> int:
         try:
+            if self._repeater():
+                # a repeater's colour code is fixed: the one set on the page, never one learned
+                # from some station heard (a stale learned 1 silenced K5WH's CC 3 repeater)
+                return int(self._rf("color_code", 1)) & 15
             if self._follow():
                 return int(self._rf("learned_cc")) & 15
             return int(self._rf("color_code", 1)) & 15
