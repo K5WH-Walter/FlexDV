@@ -358,6 +358,13 @@ class DmrEngine(AmbeEngine):
 
     rekey_when_up = False
 
+    @property
+    def echo_radio_ts(self) -> bool:
+        """Experiment (dmr.rf.tx_radio_timestamps): answer each transmit packet with the radio's
+        own timestamp, so the radio may play it out at a fixed delay (K5WH: the repeater
+        timing moved between key-ups although everything measured on the Pi was steady)."""
+        return self._repeater() and bool(self._rf("tx_radio_timestamps", False))
+
     def repeater_heard_since(self, t: float) -> bool:
         return self._t_ref is not None and self._t_ref_seen > t
 

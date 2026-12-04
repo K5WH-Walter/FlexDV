@@ -76,7 +76,7 @@ class AudioPacketizer:
         self.stream_id = stream_id
         self.seq = 0
 
-    def build(self, samples: np.ndarray) -> bytes:
+    def build(self, samples: np.ndarray, radio_ts: tuple[int, int] | None = None) -> bytes:
         """Waveform streams are complex I/Q at 24 kSPS (I in the first word of each
         pair, Q in the second).  Complex input goes out as I/Q; real input is
         duplicated into both words, as freedv-flex sends its audio."""
@@ -88,12 +88,20 @@ class AudioPacketizer:
             pairs[0::2] = pairs[1::2] = x
         stereo = np.clip(pairs, -1.0, 1.0).astype(">f4").tobytes()
         length_words = (HEADER_SIZE + len(stereo)) // 4
-        # integer timestamp = UTC (1), fractional = real time (2)
-        tstype = (((0x02 << 2) | 0x01) << 4) | (self.seq & 0x0F)
+        if radio_ts is not None:
+            # the radio's own format (TSI 1 = UTC seconds, TSF 2 = real-time picoseconds) and
+            # the timestamp of the radio packet this one answers (DMR repeater experiment)
+            tstype = (0x1 << 6) | (0x2 << 4) | (self.seq & 0x0F)
+            ti, tf = int(radio_ts[0]) & 0xFFFFFFFF, int(radio_ts[1]) & 0xFFFFFFFFFFFFFFFF
+        else:
+            # as sent since v0.1 (the fields say TSI 2 / TSF 1, which doesn't match the Pi
+            # time in them; left alone because every mode works with it)
+            tstype = (((0x02 << 2) | 0x01) << 4) | (self.seq & 0x0F)
+            now = time.time_ns()
+            ti, tf = now // 1_000_000_000, (now % 1_000_000_000) * 1000
         self.seq = (self.seq + 1) & 0x0F
-        now = time.time_ns()
         hdr = HEADER.pack(PKT_IF_DATA_WITH_SID, tstype, length_words, self.stream_id,
-                          AUDIO_CLASS_ID, now // 1_000_000_000, (now % 1_000_000_000) * 1000)
+                          AUDIO_CLASS_ID, ti, tf)
         return hdr + stereo
 
 

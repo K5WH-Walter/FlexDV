@@ -76,6 +76,7 @@ DEFAULTS: dict[str, Any] = {
             "tx_polarity": "auto",  # auto (match the last station heard) | normal | inverted
             "learned_inverted": False,
             "follow_heard": True,  # transmit with the colour code / TG / call type of the last station heard
+            "tx_radio_timestamps": False,  # repeater: reply with the radio's own packet timestamps (experiment)
             "learned_cc": None, "learned_tg": None, "learned_private": False,
             "preamble_ms": 200,
         },

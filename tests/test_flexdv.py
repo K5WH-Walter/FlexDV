@@ -2668,3 +2668,19 @@ def test_dmr_repeater_uses_the_colour_code_set_on_the_page(cfg):
     assert e._cc_tx() == 3
     cfg.update({"dmr": {"rf": {"access": "simplex"}}})
     assert e._cc_tx() == 1                       # simplex still follows the station heard
+
+
+def test_transmit_packet_can_carry_the_radio_timestamp(cfg):
+    """DMR repeater experiment: answer with the radio's own timestamp in the radio's own
+    format (TSI 1 UTC, TSF 2 real-time ps); everything else keeps the old header."""
+    from flexdv.flex import vita
+    pz = vita.AudioPacketizer(0x81000007)
+    d = pz.build(np.zeros(128, np.float32), (1796349994, 651322448000))
+    p = vita.parse(d)
+    assert d[1] >> 4 == 0x6 and (p.ts_int, p.ts_frac) == (1796349994, 651322448000)
+    assert pz.build(np.zeros(128, np.float32))[1] >> 4 == 0x9          # unchanged default
+    cfg.update({"dmr": {"rf": {"access": "repeater", "tx_radio_timestamps": True}}})
+    e, _ = _rpt_engine(cfg)
+    assert e.echo_radio_ts
+    cfg.update({"dmr": {"rf": {"access": "simplex"}}})
+    assert not e.echo_radio_ts

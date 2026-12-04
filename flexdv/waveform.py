@@ -277,7 +277,11 @@ class Waveform:
         pz = self.packetizers.get(sid)
         if pz is None:
             pz = self.packetizers[sid] = vita.AudioPacketizer(sid)
-        datagram = pz.build(out)
+        rts = None
+        if self.transmitting and self.active_mode and getattr(self.engines.get(self.active_mode), "echo_radio_ts", False) \
+                and getattr(pkt, "ts_int", None) is not None and getattr(pkt, "ts_frac", None) is not None:
+            rts = (pkt.ts_int, pkt.ts_frac)
+        datagram = pz.build(out, rts)
         if self.raw_capture is not None and len(self.raw_capture) < 20000:
             self.raw_capture.append((time.monotonic(), datagram, "out"))
         self._vita.transport.sendto(datagram)
