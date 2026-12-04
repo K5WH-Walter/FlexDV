@@ -107,6 +107,7 @@ DEFAULTS: dict[str, Any] = {
             "urcall": "CQCQCQ",
             "my_suffix": "",
             "message": "",         # 20-char slow-data text
+            "access": "simplex",   # simplex | duplex (repeater: TX on receive + offset) | split (satellite, two slices)
             "repeater_offset_khz": 0,
             "offset_hz": 5000,     # D-STAR signal is generated this far above the carrier
             "dial_is_channel": True,  # XIT/RIT so the dial shows the D-STAR channel
@@ -125,7 +126,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "ysf": {
         "operation": "rf",
-        "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "repeater_offset_khz": 0,
+        "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "access": "simplex", "repeater_offset_khz": 0,
                "radio_id": "FLXDV",     # 5-character Fusion radio ID
                "offset_hz": 5000, "dial_is_channel": True,
                "tx_level_db": 0.0,      # deviation trim (0 dB = +-2.7 kHz outer symbols)
@@ -140,7 +141,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "nxdn": {
         "operation": "rf",
-        "rf": {"ran": 1, "talkgroup": 65000, "repeater_offset_khz": 0,
+        "rf": {"ran": 1, "talkgroup": 65000, "access": "simplex", "repeater_offset_khz": 0,
                "nxdn_id": 0,            # your 16-bit NXDN ID (radioid.net)
                "offset_hz": 5000, "dial_is_channel": True,
                "tx_level_db": 0.0,      # deviation trim (0 dB = +-1050 Hz outer symbols)
@@ -163,6 +164,7 @@ DEFAULTS: dict[str, Any] = {
             "offset_hz": 5000,      # M17 signal sits this far above the transmit carrier
             "dial_is_channel": True,  # use XIT so the dial shows the M17 channel frequency
             "rx_source": "waveform",  # waveform | daxiq (DAX IQ sent no data on the FLEX-8000)
+            "access": "simplex",      # simplex | duplex (repeater: TX on receive + offset)
             "repeater_offset_khz": 0,
         },
         "reflectors": [
@@ -220,6 +222,11 @@ class Config:
             if m.endswith("master.brandmeister.network") and m.split(".")[0].isdigit():
                 net["master"] = m.split(".")[0]       # v0.7 and earlier saved the host name
             net.pop("masters", None)
+            for mode in ("dstar", "ysf", "nxdn", "m17"):
+                # before v0.12.1 a repeater offset alone meant repeater use
+                srf = saved.get(mode, {}).get("rf", {}) if isinstance(saved.get(mode), dict) else {}
+                if "access" not in srf and float(srf.get("repeater_offset_khz", 0) or 0):
+                    self._data[mode]["rf"]["access"] = "duplex"
             if int(saved.get("config_version", 1)) < 2:
                 # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
                 # data on the FLEX-8000, so move to the waveform stream once.
@@ -316,6 +323,11 @@ def validate(c: dict) -> list[str]:
         errs.append("DMR network talkgroup out of range.")
     if "network" in net and net["network"] not in ("brandmeister", "tgif"):
         errs.append("DMR network must be Brandmeister or TGIF.")
+    for mode, ok in (("dstar", ("simplex", "duplex", "split")), ("ysf", ("simplex", "duplex")),
+                     ("nxdn", ("simplex", "duplex")), ("m17", ("simplex", "duplex"))):
+        a = c.get(mode, {}).get("rf", {}).get("access")
+        if a is not None and a not in ok:
+            errs.append(f"{mode}: access must be one of {ok}.")
     m = c.get("m17", {}).get("rf", {})
     if "can" in m and not (0 <= int(m["can"]) <= 15):
         errs.append("M17 CAN must be 0-15.")

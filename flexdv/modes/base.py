@@ -205,15 +205,24 @@ class ModeEngine:
     def xit_hz(self) -> int:
         return 0
 
+    def access(self) -> str:
+        """simplex | duplex (repeater / duplex hotspot, transmit on receive + offset) |
+        split (two slices, satellite; D-STAR only).  DMR calls duplex 'repeater'."""
+        a = str(self.ctx.config.get(self.config_key, "rf", "access", default="simplex") or "simplex").lower()
+        return "duplex" if a == "repeater" else a
+
     def repeater_offset_khz(self) -> float:
-        """Transmit offset for repeater use (the mode page's 'Repeater offset', kHz).
-        None in network operation: nothing goes out over RF then."""
-        if self.network_mode:
+        """Transmit offset in duplex access (the mode page's 'Repeater offset', kHz).
+        None in simplex or split, and in network operation: nothing goes out over RF then."""
+        if self.network_mode or self.access() != "duplex":
             return 0.0
         try:
             return float(self.ctx.config.get(self.config_key, "rf", "repeater_offset_khz", default=0) or 0)
         except (TypeError, ValueError):
             return 0.0
+
+    def split_allowed(self) -> bool:
+        return self.access() == "split"
 
     def rit_hz(self) -> int:
         return 0

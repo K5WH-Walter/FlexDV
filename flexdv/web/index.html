@@ -169,14 +169,14 @@
     <div data-show="dmr:rf">
       <p class="hint">Simplex: to another DMR radio or a simplex hotspot. Repeater: a DMR repeater or duplex hotspot through the transverter (set the repeater offset). Your DMR ID is set on the Station tab.</p>
       <div class="grid">
-        <label>Access<select data-k="dmr.rf.access"><option value="simplex">Simplex (direct)</option><option value="repeater">Repeater or duplex hotspot</option></select></label>
+        <label>Access<select data-k="dmr.rf.access"><option value="simplex">Simplex (direct)</option><option value="repeater">Duplex (repeater or duplex hotspot)</option></select></label>
         <label data-rpt="1">Timeslot<select data-k="dmr.rf.timeslot"><option value="1">1</option><option value="2">2</option></select></label>
         <label title="Transmit with the colour code, talkgroup and call type of the last DMR station heard, so the other radio unmutes. The settings below are used until a station has been heard.">Follow station heard<select data-k="dmr.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
         <label title="Type a number or part of a name to search the list chosen next to it.">Talkgroup / ID<input data-k="dmr.rf.talkgroup" type="text" inputmode="numeric" list="dmr-rf-tg-list" autocomplete="off"><small id="dmr-rf-tg-name"></small></label>
         <label title="Which network's talkgroup names to offer (the repeater or hotspot's network).">Talkgroup list<select data-k="dmr.rf.tg_list"><option value="brandmeister">Brandmeister</option><option value="tgif">TGIF</option><option value="none">None</option></select></label>
         <label>Call type<select data-k="dmr.rf.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
         <label>Color code<input data-k="dmr.rf.color_code" type="number" min="0" max="15"></label>
-        <label>Repeater offset (kHz)<input data-k="dmr.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label data-rpt="1" title="Transmit frequency = receive + this. The slice moves to the repeater input only while you transmit.">Repeater offset (kHz)<input data-k="dmr.rf.repeater_offset_khz" type="number" step="5"></label>
         <label data-rpt="1" title="Lines the Flex's transmit bursts up with the repeater's timeslots. Found automatically: after each transmission FlexDV checks whether the repeater repeated you and adjusts this until it does, then keeps it.">TX timing (ms)<input data-k="dmr.rf.tx_timing_ms" type="number" step="0.5" min="0" max="59.5"><small id="dmr-timing-state"></small></label>
         <label data-rpt="1">Find TX timing automatically<select data-k="dmr.rf.tx_timing_auto"><option value="true">Yes</option><option value="false">No</option></select></label>
         <label title="Radios and modems differ on polarity. Auto copies the last DMR station received (normal until one is heard).">TX polarity<select data-k="dmr.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
@@ -226,7 +226,8 @@
         <label>URCALL<input data-k="dstar.rf.urcall" maxlength="8"></label>
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
         <label>Slow-data message<input data-k="dstar.rf.message" maxlength="20"></label>
-        <label>Repeater offset (kHz)<input data-k="dstar.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit. Satellite split: put a second slice in D-STAR for the uplink and make it the TX slice; FlexDV receives the downlink while transmitting.">Access<select data-k="dstar.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option><option value="split">Satellite split (two slices)</option></select></label>
+        <label data-dup="dstar" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="dstar.rf.repeater_offset_khz" type="number" step="5"></label>
         <label title="D-STAR radios differ on which deviation is a 1 bit. Auto copies the polarity of the last D-STAR station received (normal until one is heard).">TX polarity<select data-k="dstar.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
         <label title="Deviation trim. 0 dB = 1.2 kHz, the D-STAR standard.">TX level (dB)<input data-k="dstar.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Bit sync sent before the header. Icom radios need about 250 ms; raise it if the other radio misses the start.">Preamble (ms)<input data-k="dstar.rf.preamble_ms" type="number" step="50" min="100" max="1000"></label>
@@ -258,7 +259,8 @@
       <div class="grid">
         <label>DG-ID transmit<input data-k="ysf.rf.dg_id_tx" type="number" min="0" max="99"></label>
         <label>DG-ID receive<input data-k="ysf.rf.dg_id_rx" type="number" min="0" max="99"></label>
-        <label>Repeater offset (kHz)<input data-k="ysf.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="ysf.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
+        <label data-dup="ysf" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="ysf.rf.repeater_offset_khz" type="number" step="5"></label>
         <label title="5 characters sent in the data channel, like a Yaesu radio ID">Radio ID<input data-k="ysf.rf.radio_id" maxlength="5"></label>
         <label title="Yaesu radios and modems differ on polarity. Auto copies the last Fusion station received (normal until one is heard).">TX polarity<select data-k="ysf.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
         <label title="Deviation trim. 0 dB = 2.7 kHz on the outer symbols.">TX level (dB)<input data-k="ysf.rf.tx_level_db" type="number" step="0.5"></label>
@@ -287,7 +289,8 @@
         <label>RAN<input data-k="nxdn.rf.ran" type="number" min="0" max="63"></label>
         <label title="Transmit with the RAN, talkgroup and call options of the last NXDN station heard, so the other radio unmutes. RAN and Talkgroup below are used until a station has been heard.">Follow station heard<select data-k="nxdn.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
         <label>Talkgroup<input data-k="nxdn.rf.talkgroup" type="number"></label>
-        <label>Repeater offset (kHz)<input data-k="nxdn.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="nxdn.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
+        <label data-dup="nxdn" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="nxdn.rf.repeater_offset_khz" type="number" step="5"></label>
         <label title="Radios and modems differ on polarity. Auto copies the last NXDN station received (normal until one is heard).">TX polarity<select data-k="nxdn.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
         <label title="Deviation trim. 0 dB = 1050 Hz on the outer symbols.">TX level (dB)<input data-k="nxdn.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="nxdn.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
@@ -313,7 +316,8 @@
       <div class="grid">
         <label>Destination<input data-k="m17.rf.destination" maxlength="9"></label>
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
-        <label>Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="m17.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
+        <label data-dup="m17" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="m17.rf.repeater_offset_khz" type="number" step="5"></label>
         <label>Dial shows the channel (XIT)<select data-k="m17.rf.dial_is_channel"><option value="true">Yes (recommended)</option><option value="false">No, tune 5 kHz below</option></select></label>
         <label>Receive through<select data-k="m17.rf.rx_source"><option value="waveform">Waveform stream (recommended)</option><option value="daxiq">DAX IQ (experimental)</option></select></label>
       </div>
@@ -456,7 +460,7 @@ function bindInputs() {
       if (val === "true" || val === "false") val = val === "true";
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
       if (k === "dmr.network.talkgroup" || k === "dmr.rf.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
-      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k === "dmr.rf.access") render(); };
+      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k.endsWith(".rf.access")) render(); };
   });
 }
 
@@ -495,6 +499,7 @@ function render() {
   const dnet = cfg.dmr.network.network || "brandmeister";
   $$("[data-net]").forEach(e => e.style.display = e.dataset.net === dnet ? "" : "none");
   $$("[data-rpt]").forEach(e => e.style.display = cfg.dmr.rf.access === "repeater" ? "" : "none");
+  $$("[data-dup]").forEach(e => e.style.display = cfg[e.dataset.dup].rf.access === "duplex" ? "" : "none");
   $("#dmr-timing-state").textContent = cfg.dmr.rf.tx_timing_locked ? "Found: the repeater repeats you at this setting." : "Not found yet.";
   loadLists(dnet);
   if (cfg.dmr.rf.tg_list && cfg.dmr.rf.tg_list !== "none") loadLists(cfg.dmr.rf.tg_list);
@@ -621,8 +626,9 @@ async function poll() {
                 ["Last heard", act.last_heard ? `${act.last_heard} > ${act.last_heard_dest} (${ago(act.last_heard_time)})` : "-"],
                 ["Detail", act.detail || "-"], ["Registered", (w.registered || []).join(", ")]];
     if (w.split) { const L = i => String.fromCharCode(65 + i);
-      kv.splice(3, 0, [w.split.repeater ? "Repeater split" : "Split", `receive slice ${L(w.split.downlink)} ${w.split.downlink_mhz ? w.split.downlink_mhz.toFixed(5) : "-"} MHz, transmit slice ${L(w.split.uplink)} ${w.split.uplink_mhz ? w.split.uplink_mhz.toFixed(5) : "-"} MHz` + (w.split.repeater ? " (opened by FlexDV for the repeater offset)" : ", full duplex")]); }
-    if (w.repeater_error) kv.splice(3, 0, ["Repeater", w.repeater_error]);
+      kv.splice(3, 0, ["Satellite split", `receive slice ${L(w.split.downlink)} ${w.split.downlink_mhz ? w.split.downlink_mhz.toFixed(5) : "-"} MHz, transmit slice ${L(w.split.uplink)} ${w.split.uplink_mhz ? w.split.uplink_mhz.toFixed(5) : "-"} MHz, full duplex`]); }
+    if (w.duplex) kv.splice(3, 0, ["Duplex", `receive ${w.duplex.rx_mhz.toFixed(5)} MHz, transmit ${w.duplex.tx_mhz.toFixed(5)} MHz (${w.duplex.offset_khz > 0 ? "+" : ""}${w.duplex.offset_khz} kHz)` + (w.duplex.on_input ? " - transmitting on the input now" : "")]);
+    if (w.duplex_error) kv.splice(3, 0, ["Duplex problem", w.duplex_error]);
     $("#st-kv").innerHTML = ""; kv.forEach(([k, v]) => $("#st-kv").append(el("div", {text: k}), el("div", {class: "mono", text: v ?? "-"})));
     const box = $("#st-modes"); box.innerHTML = "";
     (s.modes || []).forEach(m => { const c = el("div", {class: "caps"});

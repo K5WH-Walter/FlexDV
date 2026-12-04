@@ -339,9 +339,6 @@ class DmrEngine(AmbeEngine):
     def _repeater(self) -> bool:
         return str(self._rf("access", "simplex")).lower() == "repeater"
 
-    def repeater_offset_khz(self) -> float:
-        return super().repeater_offset_khz() if self._repeater() and not self.network_mode else 0.0
-
     def _ts(self) -> int:
         try:
             return 1 if int(self._rf("timeslot", 2)) == 1 else 2

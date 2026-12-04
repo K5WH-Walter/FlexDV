@@ -401,8 +401,31 @@ def test_m17_receive_via_daxiq(cfg):
 
 
 def test_second_slice_in_the_same_mode_becomes_the_split_pair(cfg):
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"rf": {"access": "split"}}})
     """Two slices in one FlexDV mode = satellite split (v0.11): the TX slice is the uplink,
     the other the downlink.  Neither slice's mode is ever changed by FlexDV."""
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeAmbe()
+        wf = Waveform(ctx, [DstarEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=441.35 in_use=1")
+        await asyncio.sleep(0.1)
+        radio.status("slice 2 mode=DSTR tx=0 client_handle=0x1A2B3C4D RF_frequency=441.40 in_use=1")
+        await asyncio.sleep(0.2)
+        active, before_stop = (wf.active_slice, wf.split_slice), list(radio.commands)
+        await wf.stop()
+        return before_stop, active
+    cmds, active = asyncio.run(go())
+    assert active == (2, 0)
+    assert not any(c.startswith("slice set") and " mode=" in c for c in cmds)   # neither slice's mode is touched (agc_mode is fine)
+
+
+def test_second_slice_without_split_access_is_left_alone(cfg):
+    """Split is an explicit D-STAR choice now; otherwise FlexDV stays on its first slice."""
     async def go():
         radio = MockRadio()
         await radio.start()
@@ -413,12 +436,10 @@ def test_second_slice_in_the_same_mode_becomes_the_split_pair(cfg):
         await asyncio.sleep(0.1)
         radio.status("slice 2 mode=M17 tx=0 client_handle=0x1A2B3C4D RF_frequency=441.40 in_use=1")
         await asyncio.sleep(0.2)
-        active, before_stop = (wf.active_slice, wf.split_slice), list(radio.commands)
+        active = (wf.active_slice, wf.split_slice)
         await wf.stop()
-        return before_stop, active
-    cmds, active = asyncio.run(go())
-    assert active == (2, 0)
-    assert not any(c.startswith("slice set") and " mode=" in c for c in cmds)   # neither slice's mode is touched (agc_mode is fine)
+        return active
+    assert asyncio.run(go()) == (0, None)
 
 
 def test_slow_stream_create_opens_exactly_one_stream(cfg):
@@ -2057,57 +2078,75 @@ def test_dmr_repeater_keeps_its_talkgroup(cfg):
     assert e._target() == (91, True)
 
 
-def test_repeater_offset_opens_a_transmit_slice(cfg):
-    """K5WH: SmartSDR's repeater offset moves only FM modes, so on 444.450 +5 MHz a FlexDV
-    mode transmitted on 444.450.  FlexDV now opens a slice at the input and transmits there
-    (the satellite split), follows the receive slice's tuning, and removes it again."""
-    from flexdv.modes.dstar import DstarEngine
-    cfg.update({"dstar": {"rf": {"repeater_offset_khz": 5000}}})
+def test_duplex_moves_the_one_slice_to_the_input_while_transmitting(cfg):
+    """K5WH: SmartSDR's repeater offset only moves FM modes, and a second slice is not
+    wanted.  Duplex access: at PTT the slice is tuned to receive + offset, no transmit
+    audio (so no RF) until the radio has answered, and it is tuned back after unkey."""
+    cfg.update({"m17": {"rf": {"access": "duplex", "repeater_offset_khz": 5000}}})
 
     async def go():
         radio = MockRadio()
         radio.emulate_slices = True
+        radio.tune_delay = 0.25
         await radio.start()
         ctx = WaveformContext(cfg)
-        ctx.ambe = _FakeAmbe()
-        wf = Waveform(ctx, [DstarEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        wf = Waveform(ctx, [M17Engine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
         await wf.start()
-        radio.status("slice 0 in_use=1 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 "
-                     "pan=0x40000000 rxant=XVTA")
-        await asyncio.sleep(0.6)
-        st = {"split": wf.split_slice, "rx": wf.active_slice, "up_mhz": wf.slices[1].rf_mhz,
-              "up_tx": wf.slices[1].tx, "rx_tx": wf.slices[0].tx, "fdx": wf.engines["DSTR"].full_duplex}
-        radio.status("slice 0 RF_frequency=442.100000")              # tuned to another repeater
-        await asyncio.sleep(0.9)
-        st["followed"] = wf.slices[1].rf_mhz
-        cfg.update({"dstar": {"rf": {"repeater_offset_khz": 0}}})      # Save with no offset
-        await wf.set_repeater_offset(reset_hold=True)
-        await asyncio.sleep(0.3)
-        st["after_zero"] = (wf.split_slice, wf.slices[1].in_use, wf.slices[0].tx)
-        cfg.update({"dstar": {"rf": {"repeater_offset_khz": -600}}})
-        await wf.set_repeater_offset(reset_hold=True)
-        await asyncio.sleep(0.4)
-        up2 = wf.split_slice
-        st["again"] = (up2, up2 is not None and wf.slices[up2].rf_mhz)
-        radio.status("slice 0 mode=USB")                               # leaves FlexDV
-        await asyncio.sleep(0.4)
-        st["after_mode"] = (wf.split_slice, wf.slices[up2].in_use)
+        ids = radio.waveforms["FlexDV-M17"]
+        tx_id = ids["tx_stream_in_id"]
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 in_use=1")
+        await asyncio.sleep(0.2)
+        out = {"before": wf.describe()["duplex"]}
+        radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
+        for _ in range(20):                                   # 150 ms: still waiting for the tune reply
+            radio.send_audio(tx_id, np.zeros(180), wf.udp_port)
+            await asyncio.sleep(0.0075)
+        held = np.concatenate(radio.received.get(tx_id, [np.zeros(1)]))
+        await asyncio.sleep(0.25)
+        out["on_input"] = wf.describe()["duplex"]
+        n0 = len(radio.received.get(tx_id, []))
+        for _ in range(40):
+            radio.send_audio(tx_id, np.zeros(180), wf.udp_port)
+            await asyncio.sleep(0.0075)
+        sending = np.concatenate(radio.received[tx_id][n0:])
+        radio.status("interlock state=UNKEY_REQUESTED tx_client_handle=0x1A2B3C4D")
+        radio.status("interlock state=READY")
+        await asyncio.sleep(0.5)
+        out["after"] = (wf.slices[0].rf_mhz, wf._dup)
         await wf.stop()
-        return radio, st
-    radio, st = asyncio.run(go())
-    assert any(c.startswith("slice create freq=449.450000 pan=0x40000000 ant=XVTA") for c in radio.commands)
-    assert st["split"] == 1 and st["rx"] == 0 and st["up_tx"] and not st["rx_tx"] and st["fdx"]
-    assert abs(st["up_mhz"] - 449.45) < 1e-6
-    assert abs(st["followed"] - 447.1) < 1e-6
-    assert st["after_zero"] == (None, False, True)
-    assert st["again"][0] is not None and abs(st["again"][1] - 441.5) < 1e-6
-    assert st["after_mode"] == (None, False)
-    assert not any("repeater_offset_dir" in c for c in radio.commands)
+        return radio.commands, out, held, sending
+    cmds, out, held, sending = asyncio.run(go())
+    assert out["before"]["tx_mhz"] == 449.45 and not out["before"]["on_input"]
+    assert np.max(np.abs(held)) == 0                        # no RF before the radio is on the input
+    assert out["on_input"]["on_input"] and np.max(np.abs(sending)) > 0.1
+    tunes = [c for c in cmds if c.startswith("slice tune 0")]
+    assert tunes[:2] == ["slice tune 0 449.450000", "slice tune 0 444.450000"]
+    assert out["after"] == (444.45, None)
+    assert not any(c.startswith("slice create") or "repeater_offset_dir" in c for c in cmds)
 
 
-def test_no_repeater_slice_in_network_operation(cfg):
+def test_simplex_and_split_never_retune(cfg):
     from flexdv.modes.dstar import DstarEngine
-    cfg.update({"dstar": {"operation": "network", "rf": {"repeater_offset_khz": 5000}}})
+    for access in ("simplex", "split"):
+        cfg.update({"dstar": {"rf": {"access": access, "repeater_offset_khz": 5000}}})
+        assert DstarEngine(WaveformContext(cfg)).repeater_offset_khz() == 0.0
+    cfg.update({"dstar": {"rf": {"access": "duplex"}}})
+    assert DstarEngine(WaveformContext(cfg)).repeater_offset_khz() == 5000.0
+
+
+def test_old_config_with_an_offset_becomes_duplex(tmp_path):
+    import json
+    from flexdv.config import Config
+    p = tmp_path / "flexdv.json"
+    p.write_text(json.dumps({"config_version": 2, "dstar": {"rf": {"repeater_offset_khz": 5000}},
+                             "ysf": {"rf": {"repeater_offset_khz": 0}}}))
+    c = Config(p)
+    assert c.get("dstar", "rf", "access") == "duplex" and c.get("ysf", "rf", "access") == "simplex"
+
+
+def test_no_duplex_retune_in_network_operation(cfg):
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"operation": "network", "rf": {"access": "duplex", "repeater_offset_khz": 5000}}})
     ctx = WaveformContext(cfg)
     assert DstarEngine(ctx).repeater_offset_khz() == 0.0
 
@@ -2321,21 +2360,22 @@ def test_waveform_warns_about_another_waveform_slice(cfg, caplog):
 
 # ---------------- satellite split: downlink slice + uplink slice, full duplex ----------------
 def test_satellite_split_roles_follow_the_tx_slice(cfg):
-    from flexdv.modes.dmr import DmrEngine
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"dstar": {"rf": {"access": "split"}}})
     out = {}
 
     async def go():
         radio = MockRadio()
         await radio.start()
         ctx = WaveformContext(cfg)
-        ctx.ambe = _FakeDmrAmbe()
-        eng = DmrEngine(ctx)
+        ctx.ambe = _FakeAmbe()
+        eng = DstarEngine(ctx)
         wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
         await wf.start()
-        radio.status("slice 0 mode=DMR tx=0 client_handle=0x1A2B3C4D RF_frequency=436.888000 "
+        radio.status("slice 0 mode=DSTR tx=0 client_handle=0x1A2B3C4D RF_frequency=436.888000 "
                      "xit_on=0 xit_freq=0 filter_lo=100 filter_hi=2800 in_use=1")
         await asyncio.sleep(0.2)
-        radio.status("slice 1 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.925000 "
+        radio.status("slice 1 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.925000 "
                      "xit_on=0 xit_freq=0 filter_lo=300 filter_hi=3000 in_use=1")
         await asyncio.sleep(0.3)
         out["split"] = wf.describe()["split"]

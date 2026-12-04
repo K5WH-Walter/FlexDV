@@ -18,6 +18,7 @@ class MockRadio:
         self.received: dict[int, list[np.ndarray]] = {}
         self.vita_transport = None
         self.stream_create_delay = 0.0
+        self.tune_delay = 0.0             # seconds the radio takes to answer slice tune
         self.emulate_slices = False       # answer slice create/set/tune/remove with status, like the radio
         self.slice_ids = [0]
 
@@ -57,6 +58,8 @@ class MockRadio:
                     await asyncio.sleep(self.stream_create_delay)   # the FLEX-8000 has been this slow
                 reply = "0x20000004"
                 self.dax_stream = 0x20000004
+            if cmd.startswith("slice tune") and self.tune_delay:
+                await asyncio.sleep(self.tune_delay)
             if self.emulate_slices:
                 reply = self._slice_cmd(cmd, reply)
             writer.write(f"R{seq}|0|{reply}\n".encode())
