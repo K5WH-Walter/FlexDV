@@ -133,6 +133,7 @@ class ModeEngine:
         self.modulator.clear()
         self.transmitting, self._tx_ending = True, False
         self.status.state = "net-tx" if self.network_mode else "tx"
+        self.release_ptt = False
         self.on_tx_start()
 
     def end_tx(self) -> None:
@@ -150,6 +151,8 @@ class ModeEngine:
         self._tx_ending = True
         self._tx_end_time = time.monotonic()
         self.on_tx_end()
+
+    release_ptt = False                 # set by an engine whose transmission is complete (a wake-up)
 
     def tx_finished(self) -> bool:
         # the worker may still be framing the last mic audio; give it 0.3 s

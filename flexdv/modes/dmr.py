@@ -359,13 +359,16 @@ class DmrEngine(AmbeEngine):
         if self._t_ref is None or now - self._t_ref_seen > TIMING_VALID_S:
             # The repeater is not transmitting, so there is no slot timing to follow.  Wake it
             # (BS_Dwn_Act CSBK, accepted at any timing); the next press follows its downlink.
+            self._lc = None                   # no voice this press (an old call's LC would send some)
             self.modulator.write(self.mod(Y.bytes_to_symbols(bytes([0x5F]) * 60)))
             for _ in range(4):
                 self._write(D.wakeup_burst(src, cc))
             self.modulator.write(self.mod.flush())
-            self.status.detail = "Repeater wake-up sent: release PTT, wait for the repeater, then talk"
+            self.status.detail = "Repeater wake-up sent: listening for the repeater; key again when it is up"
+            self._woke_at = now
+            self.release_ptt = True           # one slice can't hear while keyed: let the radio unkey
             log.info("DMR repeater: no downlink heard in the last %.1f s; sent a wake-up (ID %d, colour code %d). "
-                     "Release PTT and key again while the repeater is up.", TIMING_VALID_S, src, cc)
+                     "FlexDV unkeys now to listen; key again when the repeater is up.", TIMING_VALID_S, src, cc)
             return
         dst, group = self._target()
         self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)
@@ -542,6 +545,12 @@ class DmrEngine(AmbeEngine):
         if t is not None:
             self._t_ref = t if slot == self._ts() else t + 0.030
             self._t_ref_seen = time.monotonic()
+            w = getattr(self, "_woke_at", None)
+            if w is not None:
+                self._woke_at = None
+                if self._t_ref_seen - w < 15:
+                    log.info("DMR repeater: up %.1f s after the wake-up: key now", self._t_ref_seen - w)
+                    self.status.detail = "Repeater is up: key now"
         if slot != self._ts():
             if sign is not None and self._cal is not None:
                 bits = self._bits(body, self._pol)

@@ -254,6 +254,12 @@ class Waveform:
                     log.info("%s transmit tail sent (%d packets, peak %.2f); waiting for the radio to unkey",
                              engine.short, self._tx_sent, engine.diag["tx_peak"])
                 return
+            if engine.release_ptt and engine.modulator is not None and len(engine.modulator) == 0 \
+                    and (self._dup is None or self._dup["ready"]):
+                engine.release_ptt = False
+                log.info("%s: transmission complete; unkeying so the slice can listen", engine.short)
+                engine.end_tx()
+                asyncio.ensure_future(self.api.command("xmit 0"))
             d = self._dup
             if d is not None and not d["ready"]:
                 out = np.zeros(len(samples), dtype=np.float32)   # no RF until the slice is on the input

@@ -199,6 +199,11 @@ class DstarEngine(AmbeEngine):
                          "ended" if ev.kind == "end" else "lost", self._over_frames,
                          "no AMBE stick, no audio" if self._dev() is None else "decoded", timing,
                          d.get("late_drops", 0))
+                msg = self.slow_rx.message()
+                if msg:
+                    # a repeater's reply to us carries its verdict here (MMDVMHost: "BER: 1.2%",
+                    # or why it was refused)
+                    log.info("D-STAR slow-data text: %r", msg)
                 self._over_frames = 0
                 self._dec_times = []
                 self.status.state = "idle"

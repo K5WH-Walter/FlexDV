@@ -2609,3 +2609,17 @@ def test_dstar_duplex_addresses_the_repeater(cfg):
     assert (h.rpt1, h.rpt2) == ("K5WH   B", "K5WH   G")
     cfg.update({"dstar": {"rf": {"access": "simplex", "rpt1": ""}}})
     assert e.tx_header().rpt1 == "DIRECT"
+
+
+def test_dmr_wakeup_press_sends_no_voice_and_asks_to_unkey(cfg):
+    """K5WH: a wake-up press kept transmitting for seconds; on one slice that hides the
+    repeater coming up.  Only the wake-up goes out, then FlexDV asks the radio to unkey."""
+    cfg.update({"station": {"dmr_id": 3214094}, "dmr": {"rf": {"access": "repeater"}}})
+    e, _ = _rpt_engine(cfg)
+    e._lc = object()                                   # left over from an earlier simplex over
+    e._t_ref = None
+    e.start_tx()
+    assert e.release_ptt and e._lc is None
+    n = len(e.modulator)
+    e.encode_voice(np.zeros(160, np.float32))
+    assert len(e.modulator) == n                       # no voice queued behind the wake-up
