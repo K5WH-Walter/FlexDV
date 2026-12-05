@@ -2902,3 +2902,8 @@ def test_network_over_ends_at_unkey(cfg):
     assert not out.any() and len(eng.modulator) == 0
     eng._tx_end_time -= 1.0
     assert eng.tx_finished()
+
+
+def test_station_page_fills_coordinates_from_grid_square():
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    assert 'id="grid-in"' in page and "function gridToLatLon" in page

@@ -154,6 +154,7 @@
       <label>DMR ID (RadioID.net)<input data-k="station.dmr_id" type="number"></label>
       <label>Hotspot SSID (0-99)<input data-k="station.dmr_ssid" type="number" min="0" max="99"></label>
       <label>Location<input data-k="station.location" maxlength="20"></label>
+      <label title="Type a Maidenhead grid square (EL29 or EL29fx) and the latitude and longitude are filled in from it (the centre of the square).">Grid square<input id="grid-in" maxlength="8" placeholder="e.g. EL29fx" autocomplete="off"><small id="grid-info"></small></label>
       <label>Latitude<input data-k="station.latitude" type="number" step="0.0001"></label>
       <label>Longitude<input data-k="station.longitude" type="number" step="0.0001"></label>
     </div>
@@ -455,6 +456,26 @@ function el(tag, attrs = {}, ...kids) { const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) k === "on" ? Object.entries(v).forEach(([ev, f]) => e.addEventListener(ev, f))
     : k === "text" ? e.textContent = v : e.setAttribute(k, v);
   kids.forEach(c => e.append(c)); return e; }
+// Maidenhead locator -> centre of the square (4, 6 or 8 characters)
+function gridToLatLon(g) {
+  g = String(g || "").trim().toUpperCase();
+  if (!/^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$/.test(g)) return null;
+  let lon = (g.charCodeAt(0) - 65) * 20 - 180, lat = (g.charCodeAt(1) - 65) * 10 - 90;
+  lon += +g[2] * 2; lat += +g[3];
+  let w = 2, h = 1;
+  if (g.length >= 6) { w = 2 / 24; h = 1 / 24; lon += (g.charCodeAt(4) - 65) * w; lat += (g.charCodeAt(5) - 65) * h; }
+  if (g.length === 8) { w /= 10; h /= 10; lon += +g[6] * w; lat += +g[7] * h; }
+  return {lat: +(lat + h / 2).toFixed(4), lon: +(lon + w / 2).toFixed(4)};
+}
+$("#grid-in").addEventListener("input", e => {
+  const p = gridToLatLon(e.target.value), info = $("#grid-info");
+  if (!p) { info.textContent = e.target.value ? "4, 6 or 8 characters, like EL29 or EL29fx" : ""; return; }
+  cfg.station.latitude = p.lat; cfg.station.longitude = p.lon;
+  $$('[data-k="station.latitude"]').forEach(i => i.value = p.lat);
+  $$('[data-k="station.longitude"]').forEach(i => i.value = p.lon);
+  info.textContent = `${p.lat}, ${p.lon} filled in below`;
+  touch();
+});
 function touch() { dirty = true; msg("Unsaved changes", ""); }
 function msg(t, cls) { const m = $("#msg"); m.textContent = t; m.className = cls || ""; }
 
