@@ -135,6 +135,7 @@ class Waveform:
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
         self._lead_left = 0                          # transmit head start still to send this over
+        self._lead_sent = 0                          # samples of head start the radio holds
         self._rekey_handle = False                   # an xmit 1 of ours is in flight (DMR wake-up)
         self._rekey_task = None
         self._txrate = {"n": 0, "pts": []}       # transmit packet clock, measured per over
@@ -305,6 +306,7 @@ class Waveform:
             # samples that loses an MMDVM repeater's Fusion/DMR lock and D-STAR's bit timing.
             # Send this much signal ahead once; afterwards one answer per packet keeps the lead.
             n, self._lead_left = self._lead_left, 0
+            self._lead_sent = n * len(samples)
             gain = 10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20)
             for _ in range(n):
                 extra = engine.tx_packet(np.zeros(len(samples), dtype=np.float32)) * gain
@@ -1001,6 +1003,11 @@ class Waveform:
         if state == "UNKEY_REQUESTED":
             if eng.transmitting:
                 eng.end_tx()
+                if self._lead_sent and eng.modulator is not None:
+                    # the radio still holds the head start when it unkeys and drops it: pad the
+                    # over by that much carrier, so what is dropped isn't the end pattern
+                    # (K5WH's MMDVM logged 'transmission lost' instead of an end of transmission)
+                    eng.modulator.write(np.zeros(self._lead_sent + 480, dtype=np.float32))
             return
         if state == "READY":
             if self.transmitting:
@@ -1036,6 +1043,7 @@ class Waveform:
             except (TypeError, ValueError):
                 lead_ms = 0.0
             self._lead_left = max(0, min(40, int(round(lead_ms * 24000 / 1000 / 128))))
+            self._lead_sent = 0
             self._txrate = {"n": 0, "pts": []}
             self._rx_before = list(self._rxrate["pts"])
             self._rxrate = {"n": 0, "pts": collections.deque()}
