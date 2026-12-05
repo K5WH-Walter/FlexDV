@@ -849,6 +849,7 @@ class Waveform:
         the earliest-arriving packets (lowest arrival - samples/24000) at each end of the over.
         K5WH: an MMDVM repeater loses Fusion after one frame and DMR within seconds, while
         M17 and D-STAR hold - the signature of a transmit sample rate off by several 100 ppm."""
+        self._report_tx_jitter(short)
         rx = self._clock(getattr(self, "_rx_before", []))
         tx = self._clock(self._txrate["pts"])
         if tx is None:
@@ -858,6 +859,35 @@ class Waveform:
                  "an MMDVM repeater holds Fusion only within about +-400 ppm, DMR +-700, M17 +-1000",
                  short, rate, span, (rate / 24000.0 - 1) * 1e6,
                  "" if rx is None else f"; receive clock before key-up {rx[0]:.1f} ({(rx[0] / 24000.0 - 1) * 1e6:+.0f} ppm)")
+
+    def _report_tx_jitter(self, short: str) -> None:
+        """How late, at worst, the radio's microphone packets were answered, against a steady
+        24 kHz clock.  FlexDV answers each one with transmit audio; the radio holds only the
+        head start (radio.tx_lead_ms) in hand, so a delay longer than that leaves a gap on the
+        air - which an MMDVM repeater reports as 'transmission lost' and then 'late entry'
+        (K5WH, Fusion: BER 0.1-0.8% yet the over broke up).  Late here = the radio sent late or
+        the network delayed it, or FlexDV was busy; either way the head start has to cover it."""
+        pts = list(self._txrate["pts"])
+        if len(pts) < 50:
+            return
+        t = np.array([a for a, _ in pts])
+        n = np.array([b for _, b in pts], dtype=float)
+        late = t - n / 24000.0
+        late = (late - np.min(late)) * 1000.0
+        try:
+            lead = float(self.ctx.config.get("radio", "tx_lead_ms", default=0) or 0)
+        except (TypeError, ValueError):
+            lead = 0.0
+        over = int(np.sum((late[1:] > lead) & (late[:-1] <= lead))) if lead else 0
+        worst = float(np.max(late))
+        msg = (f"{short} transmit timing: microphone packets answered up to {worst:.0f} ms late against a "
+               f"steady clock (transmit head start {lead:.0f} ms)")
+        if lead and over:
+            log.warning("%s; %d time(s) longer than the head start: the radio probably ran out of "
+                        "transmit audio there (a repeater loses the signal); raise Transmit head start "
+                        "on the Radio tab", msg, over)
+        else:
+            log.info("%s", msg)
 
     @staticmethod
     def _clock(pts):

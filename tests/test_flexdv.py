@@ -3325,3 +3325,20 @@ def test_duplex_with_no_offset_is_reported(cfg):
     assert "repeater offset is 0 kHz" in err and after == ""
     page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
     assert "dupwarn" in page and "f >= 420 && f < 450 ? 5000" in page
+
+
+def test_transmit_timing_report_flags_delays_longer_than_the_head_start(cfg, caplog):
+    """K5WH, Fusion through the repeater: low BER but 'transmission lost' mid-over."""
+    cfg.update({"radio": {"tx_lead_ms": 100}})
+    wf = Waveform(WaveformContext(cfg), [], "127.0.0.1")
+    pts, n, t = [], 0, 100.0
+    for k in range(400):
+        n += 128
+        t += 128 / 24000
+        if k == 200:
+            t += 0.15                          # one 150 ms hold-up
+        pts.append((t, n))
+    wf._txrate = {"n": n, "pts": pts}
+    with caplog.at_level("INFO"):
+        wf._report_tx_jitter("YSF")
+    assert "1 time(s) longer than the head start" in caplog.text
