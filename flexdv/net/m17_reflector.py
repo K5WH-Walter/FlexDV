@@ -28,6 +28,8 @@ class M17Reflector(asyncio.DatagramProtocol):
         if not self.host:
             self.state = "no host set"
             return
+        log.info("M17: linking to %s module %s at %s:%d as %s", self.reflector, self.module, self.host,
+                 self.port, self.callsign)
         await loop.create_datagram_endpoint(lambda: self, remote_addr=(self.host, self.port))
         asyncio.create_task(self._watchdog())
 
@@ -53,6 +55,9 @@ class M17Reflector(asyncio.DatagramProtocol):
             self.state = f"linked {self.reflector} {self.module}"
             log.info("M17 %s", self.state)
         elif magic == b"NACK":
+            if not self.state.startswith("refused"):
+                log.error("M17 reflector %s refused the link to module %s (NACK): check the module "
+                          "is open on that reflector", self.reflector, self.module)
             self.state = "refused (NACK)"
         elif magic == b"PING":
             self.transport.sendto(b"PONG" + self._my)

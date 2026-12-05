@@ -2853,3 +2853,37 @@ def test_page_pulldowns_have_type_to_search():
     """K5WH: type part of a name or a number (us-amsat, 27417) to narrow any long list."""
     page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
     assert 'class: "pick-find"' in page and "function buildPick" in page and "localeCompare" in page
+
+
+def test_bm_login_reports_a_frequency_and_explains_a_config_refusal(caplog):
+    """K5WH: Brandmeister refused the login at RPTC; FlexDV sent 000000000 for both frequencies."""
+    import struct as _s
+    from flexdv.net.brandmeister import Brandmeister
+
+    class T:
+        def __init__(self): self.sent = []
+        def sendto(self, d, *a): self.sent.append(d)
+    b = Brandmeister("K5WH", 321409407, "pw", "1.2.3.4", cc=3, lat=29.76, lon=-95.36)
+    t = T(); b.connection_made(t)
+    b.datagram_received(b"RPTACK" + b"\x01\x02\x03\x04", None)
+    b.datagram_received(b"RPTACK", None)
+    rptc = t.sent[-1]
+    assert rptc.startswith(b"RPTC") and len(rptc) == 302
+    assert rptc[16:25] == b"435000000" and rptc[25:34] == b"435000000"
+    with caplog.at_level("ERROR"):
+        b.datagram_received(b"MSTNAK" + _s.pack(">I", 321409407), None)
+    assert "already logged in elsewhere" in caplog.text and "Hotspot SSID" in caplog.text
+
+
+def test_reflector_keepalive_stops_cleanly():
+    """The Pi logged AttributeError 'NoneType' has no attribute 'sendto' after a link was closed."""
+    import asyncio as _a
+    from flexdv.net.links import YsfReflector
+
+    async def run():
+        r = YsfReflector("K5WH", "127.0.0.1", 42999)
+        r.interval = 0.05
+        await r.start()
+        await r.stop()
+        await _a.sleep(0.15)
+    _a.run(run())

@@ -67,7 +67,8 @@ class Brandmeister(asyncio.DatagramProtocol):
         self.callsign, self.rid, self._pw = callsign, repeater_id, password
         self.host, self.port = host, port
         self.cc, self.lat, self.lon, self.location = cc, lat, lon, location
-        self.rx_hz, self.tx_hz, self.slot = rx_hz, tx_hz, slot
+        # a network-only hotspot still reports a frequency: zeros are refused by some masters
+        self.rx_hz, self.tx_hz, self.slot = rx_hz or 435000000, tx_hz or rx_hz or 435000000, slot
         self.transport = None
         self.state = "disconnected"
         self.last_pong = 0.0
@@ -87,6 +88,8 @@ class Brandmeister(asyncio.DatagramProtocol):
             return
         loop = asyncio.get_running_loop()
         self._loop = loop
+        log.info("%s: logging in to %s:%d as %s, hotspot ID %d", self.network, self.host, self.port,
+                 self.callsign, self.rid)
         await loop.create_datagram_endpoint(lambda: self, remote_addr=(self.host, self.port))
         asyncio.create_task(self._keepalive())
 
@@ -140,10 +143,15 @@ class Brandmeister(asyncio.DatagramProtocol):
             self._refused += 1
             self._refused_at = time.time()
             if self._refused == 1 or self._refused % 10 == 0:
-                log.error("%s refused the login at %s, hotspot ID %d (%d refusals). Check the %s hotspot "
-                          "security password. If another hotspot (Pi-Star, openSPOT) is logged in with the "
-                          "same DMR ID, set a different Hotspot SSID on the Station tab (e.g. 01). Trying "
-                          "again every 60 s.", self.network, step, self.rid, self._refused, self.network)
+                why = ("Check the hotspot security password (BrandMeister SelfCare), and that no other "
+                       "hotspot is logged in with this ID (else set a Hotspot SSID on the Station tab)." if step.startswith("the password")
+                       else "The password was accepted. The master turns the configuration down when this hotspot ID "
+                            "is already logged in elsewhere (your repeater, Pi-Star or openSPOT using the same ID "
+                            "and SSID): give FlexDV its own Hotspot SSID on the Station tab, e.g. 08."
+                       if step.startswith("the configuration") else
+                       "Check the DMR ID and the hotspot security password.")
+                log.error("%s refused the login at %s, hotspot ID %d, callsign %s (%d refusals). %s Trying "
+                          "again every 60 s.", self.network, step, self.rid, self.callsign, self._refused, why)
         elif data.startswith(b"MSTPONG"):
             self.last_pong = time.time()
         elif data.startswith(b"MSTCL"):

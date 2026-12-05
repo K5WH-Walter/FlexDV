@@ -38,6 +38,8 @@ class _Keepalive(asyncio.DatagramProtocol):
     async def _loop(self) -> None:
         while self.transport:
             await asyncio.sleep(self.interval)
+            if not self.transport:          # stopped while asleep
+                break
             self.poll()
             if self.last_rx and time.time() - self.last_rx > 6 * self.interval:
                 self.state = "no reply"
