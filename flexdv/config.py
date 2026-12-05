@@ -35,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
         "set_agc": True,            # put the slice AGC on slow / threshold 0 while in a FlexDV mode
         "agc_mode": "slow",
         "agc_threshold": 0,  # quiet vocoder background noise between words; 0 = off
+        "tx_lead_ms": 0,     # transmit head start: signal sent ahead at key-up (0 = one answer per packet)
         "tx_level_db": 0.0,
         "rx_invert": False,        # flip if your DFM receive polarity is reversed
         "tx_invert": False,

@@ -2701,3 +2701,30 @@ def test_transmit_buffer_running_dry_is_counted(cfg, caplog):
     with caplog.at_level(logging.WARNING):
         e.end_tx()
     assert e._tx_dry[0] == 1 and "ran dry 1 times" in caplog.text
+
+
+def test_transmit_head_start_is_sent_once(cfg):
+    """With radio.tx_lead_ms the radio gets that much signal ahead at key-up (one burst),
+    then one answer per packet again."""
+    cfg.update({"radio": {"tx_lead_ms": 100}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        wf = Waveform(ctx, [M17Engine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        tx_id = radio.waveforms["FlexDV-M17"]["tx_stream_in_id"]
+        radio.status("slice 0 mode=M17 tx=1 client_handle=0x1A2B3C4D RF_frequency=441.35 in_use=1")
+        await asyncio.sleep(0.2)
+        radio.status("interlock state=PTT_REQUESTED source=SW tx_client_handle=0x1A2B3C4D")
+        await asyncio.sleep(0.05)
+        for _ in range(30):
+            radio.send_audio(tx_id, np.zeros(128), wf.udp_port)
+            await asyncio.sleep(0.006)
+        await asyncio.sleep(0.2)
+        got = len(radio.received.get(tx_id, []))
+        await wf.stop()
+        return got
+    got = asyncio.run(go())
+    assert 30 + 18 <= got <= 30 + 20          # 100 ms = 19 packets of 128 samples, once

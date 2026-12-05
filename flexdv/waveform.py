@@ -134,6 +134,7 @@ class Waveform:
         self._saved_rit: tuple | None = None
         self._saved_agc: tuple | None = None
         self._saved_offset: tuple | None = None
+        self._lead_left = 0                          # transmit head start still to send this over
         self._rekey_handle = False                   # an xmit 1 of ours is in flight (DMR wake-up)
         self._rekey_task = None
         self._txrate = {"n": 0, "pts": []}       # transmit packet clock, measured per over
@@ -297,6 +298,19 @@ class Waveform:
         if self.raw_capture is not None and len(self.raw_capture) < 20000:
             self.raw_capture.append((time.monotonic(), datagram, "out"))
         self._vita.transport.sendto(datagram)
+        if direction != "rx" and self._lead_left and engine.transmitting and not engine._tx_ending \
+                and (self._dup is None or self._dup["ready"]) and getattr(engine, "_tdma", None) is None:
+            # Head start: the radio holds only what we have answered, so a late batch of its
+            # packets left it without signal and it patched the gap - a jump in the transmitted
+            # samples that loses an MMDVM repeater's Fusion/DMR lock and D-STAR's bit timing.
+            # Send this much signal ahead once; afterwards one answer per packet keeps the lead.
+            n, self._lead_left = self._lead_left, 0
+            gain = 10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20)
+            for _ in range(n):
+                extra = engine.tx_packet(np.zeros(len(samples), dtype=np.float32)) * gain
+                self._vita.transport.sendto(pz.build(extra))
+            log.info("%s transmit head start: %d packets (%.0f ms) sent ahead", engine.short, n,
+                     1000 * n * len(samples) / 24000)
 
     # ---- status from the radio --------------------------------------
     def _on_status(self, name: str, obj: str, kv: dict) -> None:
@@ -1017,6 +1031,11 @@ class Waveform:
             self._tx_sent = 0
             self._tx_done_logged = False
             self._warned_nomic = False
+            try:
+                lead_ms = float(self.ctx.config.get("radio", "tx_lead_ms", default=0) or 0)
+            except (TypeError, ValueError):
+                lead_ms = 0.0
+            self._lead_left = max(0, min(40, int(round(lead_ms * 24000 / 1000 / 128))))
             self._txrate = {"n": 0, "pts": []}
             self._rx_before = list(self._rxrate["pts"])
             self._rxrate = {"n": 0, "pts": collections.deque()}
