@@ -70,7 +70,7 @@ class NxdnEngine(AmbeEngine):
         return self.ctx.config.get("nxdn", "rf", key, default=default)
 
     def implemented(self) -> dict:
-        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": False}
+        return {"rf_tx": True, "rf_rx": True, "net_tx": True, "net_rx": True}
 
     # ---- identities -------------------------------------------------------------------
     def _my_id(self) -> int:
@@ -135,9 +135,29 @@ class NxdnEngine(AmbeEngine):
     def _symbols(self, data: bytes) -> np.ndarray:
         return Y.bytes_to_symbols(data)
 
+    _net = None
+
     def on_tx_start(self) -> None:
+        self._net = None
         if self.network_mode:
-            self.status.detail = "NXDN network transmit is not available yet"
+            self._call = None
+            cli = self.ctx.net.client("NXDN") if getattr(self.ctx, "net", None) else None
+            if cli is None or not getattr(cli, "connected", False):
+                state = getattr(cli, "state", "not started") if cli is not None else "not started"
+                self.status.detail = f"Not transmitting: not linked to the NXDN reflector ({state})"
+                log.warning("NXDN network transmit: not linked (%s)", state)
+                return
+            if not self._my_id():
+                self.status.detail = "Not transmitting: set your NXDN ID on the NXDN tab"
+                log.warning("NXDN: no NXDN ID set (NXDN tab); not transmitting")
+                return
+            self._net = cli
+            self._call = N.VCall(src=self._my_id(), dst=cli.tg)
+            self._tx_ambe, self._part = [], 0
+            for _ in range(2):
+                cli.send_data(N.net_header(self._ran(), self._call), self._call.src, self._call.dst)
+            self.status.detail = f"TX ID {self._call.src} -> TG {self._call.dst} (network)"
+            log.info("NXDN network TX ID %d -> TG %d at %s:%d", self._call.src, self._call.dst, cli.host, cli.port)
             return
         if not self._my_id():
             # ID 0 is not a valid NXDN unit ID: radios (AT-890) decode it and stay muted
@@ -165,7 +185,7 @@ class NxdnEngine(AmbeEngine):
         return self._silence or bytes(7)
 
     def encode_voice(self, pcm8k: np.ndarray) -> None:
-        if self.network_mode or self._call is None:
+        if self._call is None or (self.network_mode and self._net is None):
             return
         a = self._ambe("encode", pcm8k)
         if a is None or len(a) != 7:
@@ -178,17 +198,26 @@ class NxdnEngine(AmbeEngine):
     def _send_voice(self) -> None:
         ambe, self._tx_ambe = self._tx_ambe[:4], self._tx_ambe[4:]
         u = [Y.ambe49_to_bits(a) for a in ambe]                 # DVSI order -> network/air order
-        f = N.voice_frame(self._ran(), self._call, self._part, u)
-        self.modulator.write(self.mod(self._symbols(f)))
+        if self._net is not None:
+            self._net.send_data(N.net_voice(self._ran(), self._call, self._part, u), self._call.src, self._call.dst)
+        else:
+            f = N.voice_frame(self._ran(), self._call, self._part, u)
+            self.modulator.write(self.mod(self._symbols(f)))
         self._part = (self._part + 1) % 4
 
     def on_tx_end(self) -> None:
-        if self.network_mode or self._call is None:
+        if self._call is None or (self.network_mode and self._net is None):
             return
         if self._tx_ambe:
             self._tx_ambe += [self._silence49()] * (4 - len(self._tx_ambe))
             self._send_voice()
         rel = N.VCall(src=self._call.src, dst=self._call.dst, msg=N.MSG_TX_REL, template=self._call.template)
+        if self._net is not None:
+            for _ in range(2):
+                self._net.send_data(N.net_header(self._ran(), rel), rel.src, rel.dst)
+            log.info("NXDN network TX ended: %d packets sent", self._net.sent)
+            self._net, self._call = None, None
+            return
         self.modulator.write(self.mod(self._symbols(N.header_frame(self._ran(), rel))))
         self.modulator.write(self.mod.flush())
         self._call = None
@@ -269,6 +298,26 @@ class NxdnEngine(AmbeEngine):
             for k in range(4):
                 u, fixes = N.vch_decode(soft[N.BODY_OFF + 72 * k:N.BODY_OFF + 72 * (k + 1)])
                 d["golay_fixes"] += fixes
+                self._queue_decode(Y.bits_to_ambe49(u))
+
+    def net_nxdn(self, src: int, dst: int, flags: int, data33: bytes) -> None:
+        """A packet from the NXDN reflector (asyncio thread)."""
+        if not self.network_mode or self.transmitting:
+            return
+        kind, x = N.net_parse(data33)
+        if kind == "header":
+            if x.msg == N.MSG_VCALL:
+                if self.status.state != "rx":
+                    self._start_over(x)
+            elif x.msg == N.MSG_TX_REL:
+                self._end_over()
+        elif kind == "voice":
+            if self.status.state != "rx":
+                self.diag["late_entry"] += 1
+                self._start_over(N.VCall(src=src, dst=dst))
+            self.diag["voice_frames"] += 1
+            self._over_frames += 1
+            for u in x:
                 self._queue_decode(Y.bits_to_ambe49(u))
 
     def _good(self, pol: bool) -> None:

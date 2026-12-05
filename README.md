@@ -156,7 +156,7 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
 - **D-STAR**: done for RF (v0.4.0). `modes/dstarlib.py` (header FEC, interleave and
   scramble tables from MMDVM, verified bit-exact against MMDVM's own encoder),
   `modes/gmsk.py` (GMSK BT 0.35 modem and sync-tracking receiver with late entry),
-  `modes/dstar.py` (engine). Network transmit is next.
+  `modes/dstar.py` (engine). Network: DExtra (XRF/XLX) receive and transmit.
 - **DMR**: done for RF simplex / direct mode (v0.7.0). `modes/dmrlib.py` (slot type Golay(20,8),
   full LC with BPTC(196,96) and RS(12,9), EMB QR(16,7), embedded LC; byte-for-byte against
   compiled MMDVMHost), `modes/dmr.py` (MS-sourced bursts with MMDVM's DMO fill on transmit;
@@ -172,10 +172,10 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   (`net/lists.py`), cached on disk, with a built-in copy for when there is no internet.
 - **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
   byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
-  VW (full-rate) mode and network transmit are next.
+  Network: YSF reflectors, receive and transmit. VW (full-rate) mode is next.
 - **NXDN**: done for RF 4800 / 6.25 kHz (v0.6.0). `modes/nxdnlib.py` (LICH, SACCH, FACCH1,
   VCH with Golay + PRNG, scrambler; checked byte-for-byte against compiled MMDVMHost),
-  `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network transmit is next.
+  `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network: NXDN reflectors, receive and transmit.
 - **D-STAR REF (DPlus) and DCS** network protocols.
 
 - **Heard tab** (v0.10.0): every station received, in every mode, RF and network, with

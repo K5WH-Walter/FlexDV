@@ -233,3 +233,51 @@ def descramble_soft(soft384: np.ndarray) -> np.ndarray:
     """Undo the scrambler on soft bits (+ = 1)."""
     s = bits_msb(SCRAMBLER).astype(np.float32)
     return np.asarray(soft384, dtype=np.float32) * (1 - 2 * s)
+
+
+# ---- network form (NXDNReflector / MMDVMHost's NXDN network: 33 bytes) ------------------
+# [0] LICH byte, [1..4] SACCH (structure 2 + RAN 6 + 18 data bits), then 28 bytes:
+# header/trailer: the FACCH1 layer-3 message at 5 and again at 19 (14-byte slots);
+# voice: AMBE frames 1+2 packed back to back (98 bits) at 5, frames 3+4 at 19,
+# each 49 bits in air order (the u of vch_encode/vch_decode).
+def _sacch_raw(ran: int, structure: int, data18: bytes) -> bytes:
+    d = np.concatenate([_int_bits(structure, 2), _int_bits(ran, 6), bits_msb(data18)[:18],
+                        np.zeros(6, dtype=np.uint8)])
+    return bytes_msb(d)
+
+
+def _pack98(u_a: np.ndarray, u_b: np.ndarray) -> bytes:
+    bits = np.zeros(112, dtype=np.uint8)
+    bits[0:49] = np.asarray(u_a, dtype=np.uint8)[:49]
+    bits[49:98] = np.asarray(u_b, dtype=np.uint8)[:49]
+    return bytes_msb(bits)
+
+
+def net_header(ran: int, call: VCall) -> bytes:
+    """VCALL header or (call.msg = MSG_TX_REL) trailer."""
+    l3 = call.to_bytes().ljust(14, b"\x00")[:14]
+    return (bytes((lich_byte(RFCT_RDCH, USC_SACCH_NS, STEAL_FACCH),)) + _sacch_raw(ran, 0, SACCH_IDLE)
+            + l3 + l3)
+
+
+def net_voice(ran: int, call: VCall, part: int, u49s: list[np.ndarray]) -> bytes:
+    return (bytes((lich_byte(RFCT_RDCH, USC_SACCH_SS, STEAL_NONE),))
+            + _sacch_raw(ran, 3 - part, call.sacch_part(part))
+            + _pack98(u49s[0], u49s[1]) + _pack98(u49s[2], u49s[3]))
+
+
+def net_parse(d33: bytes):
+    """-> ("header", VCall) | ("voice", [4 x u49]) | (None, None)."""
+    d = bytes(d33)
+    if len(d) < 33:
+        return None, None
+    lich = d[0]
+    rfct, fct, option = lich >> 6, (lich >> 4) & 3, (lich >> 2) & 3
+    if rfct != RFCT_RDCH:
+        return None, None
+    if fct == USC_SACCH_NS and option == STEAL_FACCH:
+        return "header", VCall.from_bytes(d[5:15])
+    if fct == USC_SACCH_SS and option == STEAL_NONE:
+        a, b = bits_msb(d[5:19]), bits_msb(d[19:33])
+        return "voice", [a[0:49], a[49:98], b[0:49], b[49:98]]
+    return None, None

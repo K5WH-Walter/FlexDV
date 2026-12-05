@@ -77,7 +77,7 @@ class YsfEngine(AmbeEngine):
         return self.ctx.config.get("ysf", "rf", key, default=default)
 
     def implemented(self) -> dict:
-        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": False}
+        return {"rf_tx": True, "rf_rx": True, "net_tx": True, "net_rx": True}
 
     # ---- transmit --------------------------------------------------------------
     def _fich(self, fi: int, fn: int = 0) -> Y.Fich:
@@ -91,14 +91,30 @@ class YsfEngine(AmbeEngine):
         # the next transmission went out "normal" and the Yaesu stopped decoding.
         return self.learned_inverted()
 
+    def _netcli(self):
+        cli = self.ctx.net.client("YSF") if getattr(self.ctx, "net", None) else None
+        return cli if cli is not None and getattr(cli, "connected", False) else None
+
     def on_tx_start(self) -> None:
+        self._tx_ambe, self._fn = [], 0
+        self._net, self._net_n = None, 0
         if self.network_mode:
-            self.status.detail = "Fusion network transmit is not available yet"
+            cli = self.ctx.net.client("YSF") if getattr(self.ctx, "net", None) else None
+            if cli is None or not getattr(cli, "connected", False):
+                state = getattr(cli, "state", "not started") if cli is not None else "not started"
+                self.status.detail = f"Not transmitting: not linked to the Fusion reflector ({state})"
+                log.warning("Fusion network transmit: not linked (%s)", state)
+                return
+            self._net = cli
+            me = self.ctx.callsign
+            self._net_send(Y.frame(Y.Fich(fi=Y.FI_HEADER, fn=0, ft=6, dt=Y.DT_VD2, dgid=0),
+                                   Y.header_payload("ALL", me)))
+            self.status.detail = f"TX {me} -> {self.ctx.config.get('ysf', 'network', 'reflector', default='')}"
+            log.info("Fusion network TX %s -> reflector %s:%d", me, cli.host, cli.port)
             return
         me = self.ctx.callsign
         self.mod = FskModulator(RRC_02, 5, level=1.5 * 10 ** (float(self._rf("tx_level_db", 0.0)) / 20),
                                 invert=self.tx_inverted())
-        self._tx_ambe, self._fn = [], 0
         # at least 400 ms: frames only leave in 100 ms pieces, and microphone audio from the
         # radio arrives up to ~100 ms late; 200 ms ran dry and K5WH's MMDVM lost the frame spacing
         pre = int(max(400.0, float(self._rf("preamble_ms", 400))) * 1.2)       # bytes of 0x77, 1200/s
@@ -130,8 +146,16 @@ class YsfEngine(AmbeEngine):
                 self._silence = s
         return self._silence or bytes(7)
 
+    _net = None
+    _net_n = 0
+
+    def _net_send(self, frame120: bytes, end: bool = False) -> None:
+        if self._net is not None:
+            self._net.send_frame(frame120, self._net_n, end=end)
+            self._net_n += 1
+
     def encode_voice(self, pcm8k: np.ndarray) -> None:
-        if self.network_mode:
+        if self.network_mode and self._net is None:
             return
         a = self._ambe("encode", pcm8k)
         if a is None or len(a) != 7:
@@ -143,12 +167,25 @@ class YsfEngine(AmbeEngine):
 
     def _send_vd2(self) -> None:
         ambe, self._tx_ambe = self._tx_ambe[:5], self._tx_ambe[5:]
-        f = Y.frame(self._fich(Y.FI_COMM, self._fn), Y.vd2_payload(self._dch_for(self._fn), ambe))
-        self.modulator.write(self.mod(Y.bytes_to_symbols(f)))
+        if self._net is not None:
+            fich = Y.Fich(fi=Y.FI_COMM, fn=self._fn, ft=6, dt=Y.DT_VD2, dgid=0)
+            dch = {0: Y.callsign("ALL"), 1: Y.callsign(self.ctx.callsign)}.get(self._fn, self._dch_for(self._fn))
+            self._net_send(Y.frame(fich, Y.vd2_payload(dch, ambe)))
+        else:
+            f = Y.frame(self._fich(Y.FI_COMM, self._fn), Y.vd2_payload(self._dch_for(self._fn), ambe))
+            self.modulator.write(self.mod(Y.bytes_to_symbols(f)))
         self._fn = (self._fn + 1) % 7
 
     def on_tx_end(self) -> None:
         if self.network_mode:
+            if self._net is not None:
+                if self._tx_ambe:
+                    self._tx_ambe += [self._silence49()] * (5 - len(self._tx_ambe))
+                    self._send_vd2()
+                self._net_send(Y.frame(Y.Fich(fi=Y.FI_TERM, fn=0, ft=6, dt=Y.DT_VD2, dgid=0),
+                                       Y.header_payload("ALL", self.ctx.callsign)), end=True)
+                log.info("Fusion network TX ended: %d frames sent", self._net_n)
+                self._net = None
             return
         if self._tx_ambe:
             self._tx_ambe += [self._silence49()] * (5 - len(self._tx_ambe))
@@ -170,21 +207,37 @@ class YsfEngine(AmbeEngine):
                 self._frame(pol, fr.payload)
 
     def _frame(self, pol: bool, sym: np.ndarray) -> None:
+        self._frame_soft(pol, Y.symbols_to_soft_bits(sym))   # 920 soft bits: FICH 200 + payload 720
+
+    def net_ysf(self, frame120: bytes, src: str, end: bool) -> None:
+        """A frame from the reflector (asyncio thread): the same decoding as a frame off the air."""
+        if not self.network_mode or self.transmitting or len(frame120) < 120:
+            return
+        soft = Y.bits_msb(bytes(frame120[5:120])).astype(np.float32) * 2 - 1
+        if self.status.state != "rx" and src:
+            self._net_src = src
+        self._frame_soft(None, soft)
+        if end and self.status.state == "rx":
+            self._end_over()
+
+    _net_src = ""
+
+    def _frame_soft(self, pol, soft: np.ndarray) -> None:
         d = self.diag
-        soft = Y.symbols_to_soft_bits(sym)                 # 920 soft bits: FICH 200 + payload 720
         fich, metric = Y.fich_decode(soft[:200])
         if fich is None or metric > FICH_ACCEPT:
             d["fich_bad"] += 1
             return
         d["fich_ok"] += 1
-        if self._pol != pol:
-            d["rx_polarity"] = "inverted" if pol else "normal"
-            log.info("Fusion station received with %s polarity", d["rx_polarity"])
-        self._pol, self._pol_time = pol, time.monotonic()
-        self.remember_polarity(bool(pol))
-        want = int(self._rf("dg_id_rx", 0) or 0)
-        if want and fich.dgid != want:
-            return
+        if pol is not None:                        # off the air: learn the polarity
+            if self._pol != pol:
+                d["rx_polarity"] = "inverted" if pol else "normal"
+                log.info("Fusion station received with %s polarity", d["rx_polarity"])
+            self._pol, self._pol_time = pol, time.monotonic()
+            self.remember_polarity(bool(pol))
+            want = int(self._rf("dg_id_rx", 0) or 0)
+            if want and fich.dgid != want:
+                return
         payload = soft[200:]
         if fich.fi == Y.FI_HEADER:
             calls, _ = Y.header_decode(payload)
@@ -193,7 +246,7 @@ class YsfEngine(AmbeEngine):
         elif fich.fi == Y.FI_COMM and fich.dt == Y.DT_VD2:
             if self.status.state != "rx":
                 d["late_entry"] += 1
-                self._start_over("", "", fich.dgid)
+                self._start_over("" if pol is not None else self._net_src, "", fich.dgid)
             dch, ambe, _ = Y.vd2_decode(payload)
             if dch is not None and fich.fn == 1 and not self._rx_src:
                 self._rx_src = dch.decode("ascii", "replace").strip()
@@ -205,15 +258,19 @@ class YsfEngine(AmbeEngine):
             for a in ambe:
                 self._queue_decode(a)
         elif fich.fi == Y.FI_TERM:
-            t = self._dec_times
-            dev = self._dev()
-            log.info("Fusion over ended from %s: %d frames%s, AMBE %s, stick replies missing %d",
-                     self._rx_src or "?", self._over_frames,
-                     f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms" if t else "",
-                     (getattr(dev, "rate_note", "") or "rate ?") if dev else "no stick", d["ambe_missing"])
-            self.status.state = "idle"
-            self._over_frames, self._dec_times = 0, []
-            self.new_over()
+            self._end_over()
+
+    def _end_over(self) -> None:
+        d = self.diag
+        t = self._dec_times
+        dev = self._dev()
+        log.info("Fusion over ended from %s: %d frames%s, AMBE %s, stick replies missing %d",
+                 self._rx_src or "?", self._over_frames,
+                 f", AMBE decode avg {1000 * sum(t) / len(t):.1f} ms" if t else "",
+                 (getattr(dev, "rate_note", "") or "rate ?") if dev else "no stick", d["ambe_missing"])
+        self.status.state = "idle"
+        self._over_frames, self._dec_times = 0, []
+        self.new_over()
 
     def _start_over(self, src: str, dest: str, dgid: int) -> None:
         self.status.state = "rx"

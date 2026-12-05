@@ -2907,3 +2907,96 @@ def test_network_over_ends_at_unkey(cfg):
 def test_station_page_fills_coordinates_from_grid_square():
     page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
     assert 'id="grid-in"' in page and "function gridToLatLon" in page
+
+
+class _FakeNet:
+    def __init__(self, cli):
+        self.cli = cli
+
+    def client(self, mode):
+        return self.cli
+
+
+def test_ysf_network_round_trip(cfg):
+    """Fusion to and from a YSF reflector: header, voice and terminator frames go out as
+    YSFD packets, and the same frames coming back are decoded as a received over."""
+    from flexdv.modes.ysf import YsfEngine
+    from flexdv.net.links import YsfReflector
+    cfg.update({"station": {"callsign": "K5WH"}, "ysf": {"operation": "network"}})
+    sent = []
+    cli = YsfReflector("K5WH", "127.0.0.1")
+    cli.state, cli.transport = "linked", object()
+    cli._send = sent.append
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    tx = YsfEngine(ctx)
+    tx.start_tx()
+    for _ in range(12):
+        tx.encode_voice(np.zeros(160, dtype=np.float32))
+    tx.end_tx()
+    assert len(sent) == 1 + 3 + 1                      # header, 3 voice frames (12 AMBE -> 15), terminator
+    assert all(len(p) == 155 and p.startswith(b"YSFD") for p in sent)
+    assert sent[0][4:14] == b"K5WH      " and sent[-1][34] & 1 and sent[1][34] >> 1 == 1
+    rx = YsfEngine(WaveformContext(cfg))
+    for p in sent:
+        rx.net_ysf(p[35:155], p[14:24].decode().strip(), bool(p[34] & 1))
+    assert rx.diag["headers_ok"] == 1 and rx.diag["voice_frames"] == 3 and rx.status.state == "idle"
+
+
+def test_nxdn_network_round_trip(cfg):
+    from flexdv.modes.nxdn import NxdnEngine
+    from flexdv.net.links import NxdnReflector
+    cfg.update({"nxdn": {"operation": "network", "rf": {"nxdn_id": 1234}}})
+    sent = []
+    cli = NxdnReflector("K5WH", 65000, "127.0.0.1")
+    cli.state, cli.transport = "linked TG 65000", object()
+    cli._send = sent.append
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    tx = NxdnEngine(ctx)
+    tx.start_tx()
+    for _ in range(8):
+        tx.encode_voice(np.zeros(160, dtype=np.float32))
+    tx.end_tx()
+    assert all(len(p) == 43 and p.startswith(b"NXDND") for p in sent)
+    assert sent[0][5:9] == bytes((0x04, 0xD2, 0xFD, 0xE8)) and sent[0][9] == 0x05     # group + header
+    assert sent[-1][9] == 0x09 and len(sent) == 2 + 2 + 2                            # trailer
+    rx = NxdnEngine(WaveformContext(cfg))
+    states = []
+    for p in sent:
+        rx.net_nxdn(p[5] << 8 | p[6], p[7] << 8 | p[8], p[9], p[10:43])
+        states.append(rx.status.state)
+    assert states[0] == "rx" and states[-1] == "idle" and rx.diag["voice_frames"] == 2
+
+
+def test_dextra_transmit_packets_and_header_receive(cfg):
+    from flexdv.modes import dstarlib as D
+    from flexdv.modes.dstar import DstarEngine
+    from flexdv.net.links import DExtraReflector
+    cfg.update({"station": {"callsign": "K5WH"}, "dstar": {"operation": "network"}})
+    sent = []
+    cli = DExtraReflector("K5WH", "C", "127.0.0.1", reflector="XRFSAT")
+    cli.state, cli.transport = "linked C", object()
+    cli._send = sent.append
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    tx = DstarEngine(ctx)
+    tx.start_tx()
+    for _ in range(25):
+        tx.encode_voice(np.zeros(160, dtype=np.float32))
+    tx.end_tx()
+    hdr = sent[0]
+    assert len(hdr) == 56 and hdr[:5] == b"DSVT\x10" and hdr[14] == 0x80
+    h = D.Header.from_bytes(hdr[15:56])
+    assert D.Header.crc_ok(hdr[15:56]) and h.rpt1 == "K5WH   B" and h.rpt2 == "XRFSAT C" and h.my1 == "K5WH"
+    voice = [p for p in sent if p[4] == 0x20]
+    assert len(voice) == 26 and all(len(p) == 27 and p[12:14] == hdr[12:14] for p in voice)
+    assert voice[0][24:27] == D.DATA_SYNC and voice[21][14] == 0 and voice[-1][14] & 0x40
+    got = []
+    class L:
+        def net_dstar_header(self, hh): got.append(hh)
+        def net_ambe(self, *a, **k): got.append(a)
+    cli.listener = L()
+    cli.handle(hdr)
+    cli.handle(voice[1])
+    assert got[0].my1 == "K5WH" and len(got) == 2

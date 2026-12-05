@@ -5,7 +5,8 @@ RF TX: mic -> DV3000 (D-STAR AMBE, 72 bits) -> voice frames + slow data ->
        GMSK -> FM at +5 kHz -> XIT -5 kHz puts it on the dial frequency.
 RF RX: waveform stream -> FM discriminator -> GMSK receiver -> header /
        voice frames -> DV3000 -> speaker.
-Network receive (DExtra/XLX) is unchanged; network transmit comes later.
+Network (DExtra: XRF / XLX reflectors): receive and transmit, the same AMBE frames
+and slow data carried in DSVT packets.
 """
 from __future__ import annotations
 
@@ -71,7 +72,7 @@ class DstarEngine(AmbeEngine):
         return self.ctx.config.get("dstar", "rf", key, default=default)
 
     def implemented(self) -> dict:
-        return {"rf_tx": True, "rf_rx": True, "net_tx": False, "net_rx": True}
+        return {"rf_tx": True, "rf_rx": True, "net_tx": True, "net_rx": True}
 
     # ---- header from the configuration ----------------------------------
     def tx_header(self) -> D.Header:
@@ -90,9 +91,27 @@ class DstarEngine(AmbeEngine):
                         my1=self.ctx.callsign, my2=self._rf("my_suffix", "") or "")
 
     # ---- transmit -------------------------------------------------------------
+    _net = None
+
     def on_tx_start(self) -> None:
+        self._net = None
         if self.network_mode:
-            self.status.detail = "D-STAR network transmit is not available yet"
+            self._slow_tx = None
+            cli = self.ctx.net.client("DSTR") if getattr(self.ctx, "net", None) else None
+            if cli is None or not getattr(cli, "connected", False):
+                state = getattr(cli, "state", "not started") if cli is not None else "not started"
+                self.status.detail = f"Not transmitting: not linked to the D-STAR reflector ({state})"
+                log.warning("D-STAR network transmit: not linked (%s)", state)
+                return
+            rpt1, rpt2 = cli.rpt_fields()
+            h = D.Header(flags=b"\x00\x00\x00", rpt2=rpt2, rpt1=rpt1, ur="CQCQCQ",
+                         my1=self.ctx.callsign, my2=self._rf("my_suffix", "") or "")
+            self._net, self._fidx = cli, 0
+            self._slow_tx = D.SlowDataTx(h, self._rf("message", "") or "FlexDV")
+            cli.send_header(h.to_bytes())
+            self.status.detail = f"TX {h.my1} -> {rpt2.strip()} (network)"
+            log.info("D-STAR network TX MY %s UR %s RPT1 %s RPT2 %s to %s:%d", h.my1, h.ur, rpt1, rpt2,
+                     cli.host, cli.port)
             return
         h = self.tx_header()
         self._slow_tx = D.SlowDataTx(h, self._rf("message", "") or "FlexDV")
@@ -109,7 +128,7 @@ class DstarEngine(AmbeEngine):
             self.status.detail += " (no AMBE stick: sending silence)"
 
     def encode_voice(self, pcm8k: np.ndarray) -> None:
-        if self.network_mode:
+        if self.network_mode and self._net is None:
             return
         ambe = self._ambe("encode", pcm8k)
         if ambe is None or len(ambe) != 9:
@@ -150,10 +169,20 @@ class DstarEngine(AmbeEngine):
         if k and self._slow_tx is not None:
             blk = self._slow_tx.block_for(sf)
             slow = blk[3 * (k - 1):3 * k]
-        self.modulator.write(self.gmsk(D.voice_frame(ambe9, slow or D.NULL_SLOW, self._fidx)))
+        if self._net is not None:
+            # the network carries the slow data as on the air: sync in frame 0, else scrambled
+            air = D.DATA_SYNC if k == 0 else bytes(a ^ b for a, b in zip(slow or D.NULL_SLOW, D.SCRAMBLER))
+            self._net.send_voice(ambe9, air, k)
+        else:
+            self.modulator.write(self.gmsk(D.voice_frame(ambe9, slow or D.NULL_SLOW, self._fidx)))
         self._fidx += 1
 
     def on_tx_end(self) -> None:
+        if self._net is not None:
+            self._net.send_voice(D.NULL_AMBE, D.END_SYNC[:3], self._fidx % D.SUPERFRAME, end=True)
+            log.info("D-STAR network TX ended: %d packets sent", self._net.sent)
+            self._net, self._slow_tx = None, None
+            return
         if self.network_mode or self._slow_tx is None:
             return
         self.modulator.write(self.gmsk(D.end_bits()))
@@ -244,6 +273,15 @@ class DstarEngine(AmbeEngine):
         while self._decq.qsize() and time.monotonic() < end:
             time.sleep(0.01)
         time.sleep(0.02)
+
+    def net_dstar_header(self, h: D.Header) -> None:
+        """A header from the reflector (asyncio thread): who is talking."""
+        if not self.network_mode or self.transmitting:
+            return
+        self.status.state = "net-rx"
+        my = _clean_call(h.my1) + (("/" + _clean_call(h.my2)) if _clean_call(h.my2) else "")
+        self.heard(my, _clean_call(h.rpt2) or _clean_call(h.ur))
+        log.info("D-STAR network: MY %s/%s UR %s via %s", h.my1, h.my2, h.ur, h.rpt2)
 
     def _note_polarity(self) -> None:
         pol = self.rx.pol

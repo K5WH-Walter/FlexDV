@@ -92,7 +92,7 @@ class NetworkManager:
                             r.get("protocol"))
                 return None
             return DExtraReflector(cs, sel.get("module") or r.get("module", "A"), r.get("host", ""),
-                                   int(r.get("port", 30001)))
+                                   int(r.get("port", 30001)), reflector=r.get("name") or sel.get("reflector", ""))
         return None
 
     def _reflector(self, mode: str, name: str) -> dict:
