@@ -415,7 +415,9 @@
   <div class="card">
     <h2>Log</h2>
     <div class="row" style="margin-bottom:8px"><button class="btn small" id="log-refresh" type="button">Refresh</button>
-      <a class="btn small" href="/api/log" target="_blank" style="text-decoration:none">Open as text</a></div>
+      <a class="btn small" href="/api/log" target="_blank" style="text-decoration:none">Open as text</a>
+      <button class="btn small" id="log-copy" type="button" title="Copy the log's address, to open it or send it on">Copy link</button></div>
+    <p class="hint">The whole log as plain text, to copy or check: <a id="log-url" class="mono" href="/api/log" target="_blank"></a></p>
     <pre id="log" class="mono" style="max-height:360px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px;font-size:12px;white-space:pre-wrap"></pre>
   </div>
 </section>
@@ -875,6 +877,15 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
+{ const u = location.origin + "/api/log", a = $("#log-url");
+  a.href = u; a.textContent = u;
+  $("#log-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText(u); msg("Log link copied: " + u, "ok"); }
+    catch (e) {   // http pages may not allow the clipboard: select the link instead
+      const r = document.createRange(); r.selectNodeContents(a);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      msg("Press Ctrl+C to copy the selected link", "");
+    } }; }
 async function loadLog() { try { const t = await (await fetch("/api/log")).text(); const l = $("#log"); l.textContent = t; l.scrollTop = l.scrollHeight; } catch (e) {} }
 $("#log-refresh").onclick = loadLog;
 $("#cap-go").onclick = async () => { const secs = Number($("#cap-len").value);

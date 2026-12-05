@@ -3000,3 +3000,8 @@ def test_dextra_transmit_packets_and_header_receive(cfg):
     cli.handle(hdr)
     cli.handle(voice[1])
     assert got[0].my1 == "K5WH" and len(got) == 2
+
+
+def test_diagnostics_page_shows_the_log_address():
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    assert 'id="log-url"' in page and 'location.origin + "/api/log"' in page and 'id="log-copy"' in page
