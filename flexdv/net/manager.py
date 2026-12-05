@@ -75,18 +75,18 @@ class NetworkManager:
                                 location=st["location"], slot=int(net.get("timeslot", 2)), network=name)
         if mode == "M17":
             sel = c.get("m17", "network")
-            r = _pick(c.get("m17", "reflectors"), sel["reflector"])
+            r = self._reflector("m17", sel["reflector"])
             return M17Reflector(cs, r.get("name", ""), sel.get("module") or r.get("module", "A"),
                                 r.get("host", ""), int(r.get("port", 17000)))
         if mode == "YSF":
-            r = _pick(c.get("ysf", "reflectors"), c.get("ysf", "network", "reflector"))
+            r = self._reflector("ysf", c.get("ysf", "network", "reflector"))
             return YsfReflector(cs, r.get("host", ""), int(r.get("port", 42000)))
         if mode == "NXDN":
-            r = _pick(c.get("nxdn", "reflectors"), c.get("nxdn", "network", "reflector"))
+            r = self._reflector("nxdn", c.get("nxdn", "network", "reflector"))
             return NxdnReflector(cs, int(r.get("tg", 65000)), r.get("host", ""), int(r.get("port", 41400)))
         if mode == "DSTR":
             sel = c.get("dstar", "network")
-            r = _pick(c.get("dstar", "reflectors"), sel["reflector"])
+            r = self._reflector("dstar", sel["reflector"])
             if r.get("protocol", "dextra") != "dextra":
                 log.warning("D-Star %s protocol not supported yet; use an XRF/XLX (DExtra) reflector",
                             r.get("protocol"))
@@ -94,6 +94,15 @@ class NetworkManager:
             return DExtraReflector(cs, sel.get("module") or r.get("module", "A"), r.get("host", ""),
                                    int(r.get("port", 30001)))
         return None
+
+    def _reflector(self, mode: str, name: str) -> dict:
+        """Chosen reflector -> host/port: the page's own table, then the published lists."""
+        own = self.ctx.config.get(mode, "reflectors") or []
+        r = self.lists().resolve(mode, name, own)
+        if not r.get("host"):
+            log.warning("%s reflector %r: no address known (not in the published list or the "
+                        "table on the %s page)", mode.upper(), name, mode.upper())
+        return r or _pick(own, name)
 
     def describe(self) -> dict:
         d = {"mode": self.active_mode,

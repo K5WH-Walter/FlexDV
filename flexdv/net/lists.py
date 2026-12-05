@@ -5,6 +5,13 @@ built-in copy for when the computer running FlexDV has no internet.
 Brandmeister masters  https://api.brandmeister.network/v2/master     [{id, country, address}]
 Brandmeister TGs      https://api.brandmeister.network/v2/talkgroup  {"91": "World-wide", ...}
 TGIF TGs              http://tgif.network/tglist_json.php            [{network, id, name}]
+
+Reflectors (the host files Pi-Star and WPSD use; first source that answers wins):
+D-STAR XRF   DExtra_Hosts.txt   "XRF757<tab>ip"            (DExtra, UDP 30001)
+D-STAR XLX   XLXHosts.txt       "757;ip;module"            (reached over DExtra, UDP 30001)
+Fusion       YSFHosts.txt       "id;name;description;ip;port[;...]"
+NXDN         NXDNHosts.txt      "tg<ws>host<ws>port"
+M17          M17Hosts.txt       "M17-XXX<ws>ip<ws>port"
 """
 from __future__ import annotations
 
@@ -72,6 +79,73 @@ def _fetch_json(url: str):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _fetch_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (FlexDV digital voice waveform)"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+HOSTFILES = ("https://www.pistar.uk/downloads/", "https://hostfiles.refcheck.radio/")
+
+
+def _lines(text: str):
+    for ln in str(text).splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith("#"):
+            yield ln
+
+
+def parse_dextra_hosts(text) -> list[dict]:
+    out = []
+    for ln in _lines(text):
+        f = ln.split()
+        if len(f) >= 2 and f[0].upper().startswith("XRF"):
+            out.append({"name": f[0].upper(), "host": f[1], "port": 30001, "protocol": "dextra"})
+    return out
+
+
+def parse_xlx_hosts(text) -> list[dict]:
+    out = []
+    for ln in _lines(text):
+        f = [x.strip() for x in ln.split(";")]
+        if len(f) >= 2 and f[0] and f[1]:
+            out.append({"name": "XLX" + f[0].upper(), "host": f[1], "port": 30001, "protocol": "dextra",
+                        "desc": "XLX (DExtra)"})
+    return out
+
+
+def parse_ysf_hosts(text) -> list[dict]:
+    out = []
+    for ln in _lines(text):
+        f = [x.strip() for x in ln.split(";")]
+        if len(f) >= 5 and f[1] and f[3] and f[4].isdigit():
+            out.append({"name": f[1], "id": f[0], "desc": f[2], "host": f[3], "port": int(f[4])})
+    return out
+
+
+def parse_nxdn_hosts(text) -> list[dict]:
+    out = []
+    for ln in _lines(text):
+        f = ln.split()
+        if len(f) >= 3 and f[0].isdigit() and f[2].isdigit():
+            out.append({"name": f"TG {int(f[0])}", "tg": int(f[0]), "host": f[1], "port": int(f[2])})
+    return out
+
+
+def parse_m17_hosts(text) -> list[dict]:
+    out = []
+    for ln in _lines(text):
+        f = ln.split()
+        if len(f) >= 2 and f[0].upper().startswith("M17-"):
+            port = int(f[2]) if len(f) >= 3 and f[2].isdigit() else 17000
+            out.append({"name": f[0].upper(), "host": f[1], "port": port})
+    return out
+
+
+REFLECTOR_KEYS = {"dstar": ("dstar_xrf", "dstar_xlx"), "ysf": ("ysf_hosts",), "nxdn": ("nxdn_hosts",),
+                  "m17": ("m17_hosts",)}
+
+
 def parse_bm_masters(data) -> list[dict]:
     out = []
     for m in data:
@@ -105,11 +179,18 @@ class Lists:
         "bm_masters": (BM_MASTER_URL, parse_bm_masters),
         "bm_tgs": (BM_TG_URL, parse_bm_talkgroups),
         "tgif_tgs": (TGIF_TG_URL, parse_tgif_talkgroups),
+        "dstar_xrf": ([h + "DExtra_Hosts.txt" for h in HOSTFILES], parse_dextra_hosts),
+        "dstar_xlx": ([h + "XLXHosts.txt" for h in HOSTFILES], parse_xlx_hosts),
+        "ysf_hosts": ([h + "YSFHosts.txt" for h in HOSTFILES], parse_ysf_hosts),
+        "nxdn_hosts": ([h + "NXDNHosts.txt" for h in HOSTFILES], parse_nxdn_hosts),
+        "m17_hosts": ([h + "M17Hosts.txt" for h in HOSTFILES], parse_m17_hosts),
     }
 
-    def __init__(self, cache_path: Path | None = None, fetch=_fetch_json, autostart: bool = True):
+    def __init__(self, cache_path: Path | None = None, fetch=_fetch_json, autostart: bool = True,
+                 fetch_text=_fetch_text):
         self.path = cache_path
         self._fetch = fetch
+        self._fetch_text = fetch_text
         self._lock = threading.Lock()
         self._data: dict = {}
         self._tried: dict[str, float] = {}
@@ -124,6 +205,8 @@ class Lists:
     def _builtin(self, key: str):
         if key == "bm_masters":
             return [_bm_master_entry(*m) for m in BM_MASTERS_BUILTIN]
+        if key not in ("bm_tgs", "tgif_tgs"):
+            return []                       # reflector lists: the page's own table covers offline use
         return dict(BM_TG_BUILTIN if key == "bm_tgs" else TGIF_TG_BUILTIN)
 
     def _entry(self, key: str) -> tuple[object, str, float]:
@@ -136,8 +219,22 @@ class Lists:
     def refresh(self, key: str) -> bool:
         """Fetch one list now (blocking).  True when a fresh list was stored."""
         url, parse = self.SOURCES[key]
+        items = None
         try:
-            items = parse(self._fetch(url))
+            if isinstance(url, list):           # text host files: first source that answers
+                err = None
+                for u in url:
+                    try:
+                        items = parse(self._fetch_text(u))
+                        if items:
+                            url = u
+                            break
+                    except Exception as e:
+                        err = e
+                if not items:
+                    raise err or ValueError("empty list")
+            else:
+                items = parse(self._fetch(url))
         except Exception as e:      # network, JSON, anything: keep what we have
             log.info("could not fetch %s (%s); using the %s list", url, e, self._entry(key)[1])
             return False
@@ -208,3 +305,47 @@ class Lists:
                 if str(m[0]) == digits:
                     return m[2]
         return server
+
+    # ---- reflectors ---------------------------------------------------------------------
+    def reflectors(self, mode: str, own: list | None = None) -> dict:
+        """The page's own table first (entries with a host), then the published list."""
+        items, srcs, when = [], [], 0.0
+        seen = set()
+        for r in own or []:
+            if r.get("name") and r.get("host"):
+                items.append(dict(r, own=True))
+                seen.add(r["name"].upper())
+        for key in REFLECTOR_KEYS.get(mode, ()):
+            got, src, w = self.get(key)
+            srcs.append(src)
+            when = max(when, w)
+            for r in got:
+                if r["name"].upper() not in seen:
+                    items.append(r)
+                    seen.add(r["name"].upper())
+        return {"mode": mode, "reflectors": items, "source": "/".join(sorted(set(srcs))) or "none",
+                "updated": when}
+
+    def resolve(self, mode: str, name: str, own: list | None = None) -> dict:
+        """Reflector name (as chosen or typed) -> {name, host, port, ...}; {} if unknown."""
+        want = str(name or "").strip().upper()
+        if not want:
+            return {}
+
+        def norm(x):
+            return "".join(ch for ch in str(x).upper() if ch.isalnum())
+        for r in own or []:
+            if str(r.get("name", "")).upper() == want and r.get("host"):
+                return r
+        digits = "".join(ch for ch in want if ch.isdigit())
+        for key in REFLECTOR_KEYS.get(mode, ()):
+            for r in self.get(key)[0]:
+                n = r["name"].upper()
+                if n == want or norm(n) == norm(want) or (mode == "ysf" and str(r.get("id", "")) == want) or \
+                        (mode == "nxdn" and digits and str(r.get("tg")) == digits and want.startswith("TG")) or \
+                        (mode == "nxdn" and want.isdigit() and str(r.get("tg")) == want):
+                    return r
+        for r in own or []:                     # a table row without a host: last resort
+            if str(r.get("name", "")).upper() == want:
+                return r
+        return {}

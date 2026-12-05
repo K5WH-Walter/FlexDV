@@ -241,7 +241,7 @@
     <div data-show="dstar:network">
       <p class="hint">Direct link from the Flex. XRF and XLX reflectors (DExtra) work in this build. REF (DPlus) and DCS are on the roadmap.</p>
       <div class="grid">
-        <label>Reflector<select data-k="dstar.network.reflector" data-list="dstar.reflectors"></select></label>
+        <label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="dstar.network.reflector" type="text" list="refl-dstar" autocomplete="off"><small id="refl-dstar-info"></small></label><datalist id="refl-dstar"></datalist>
         <label>Module<select data-k="dstar.network.module" data-letters></select></label>
       </div>
     </div>
@@ -273,7 +273,7 @@
       </div>
     </div>
     <div data-show="ysf:network">
-      <div class="grid"><label>Reflector / room<select data-k="ysf.network.reflector" data-list="ysf.reflectors"></select></label></div>
+      <div class="grid"><label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector / room<input data-k="ysf.network.reflector" type="text" list="refl-ysf" autocomplete="off"><small id="refl-ysf-info"></small></label><datalist id="refl-ysf"></datalist></div>
     </div>
   </div>
   <div class="card">
@@ -302,7 +302,7 @@
       </div>
     </div>
     <div data-show="nxdn:network">
-      <div class="grid"><label>Reflector<select data-k="nxdn.network.reflector" data-list="nxdn.reflectors"></select></label></div>
+      <div class="grid"><label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="nxdn.network.reflector" type="text" list="refl-nxdn" autocomplete="off"><small id="refl-nxdn-info"></small></label><datalist id="refl-nxdn"></datalist></div>
     </div>
   </div>
   <div class="card">
@@ -331,7 +331,7 @@
     </div>
     <div data-show="m17:network">
       <div class="grid">
-        <label>Reflector<select data-k="m17.network.reflector" data-list="m17.reflectors"></select></label>
+        <label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="m17.network.reflector" type="text" list="refl-m17" autocomplete="off"><small id="refl-m17-info"></small></label><datalist id="refl-m17"></datalist>
         <label>Module<select data-k="m17.network.module" data-letters></select></label>
       </div>
     </div>
@@ -480,7 +480,7 @@ function bindInputs() {
       if (val === "true" || val === "false") val = val === "true";
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
       if (k === "dmr.network.talkgroup" || k === "dmr.rf.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
-      set(cfg, k, val); touch(); if (inp.dataset.list || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k.endsWith(".rf.access")) render(); };
+      set(cfg, k, val); touch(); if (inp.dataset.list || k.endsWith("network.reflector") || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k.endsWith(".rf.access")) render(); };
   });
 }
 
@@ -524,6 +524,7 @@ function render() {
   loadLists(dnet);
   if (cfg.dmr.rf.tg_list && cfg.dmr.rf.tg_list !== "none") loadLists(cfg.dmr.rf.tg_list);
   showTgName();
+  showRefl();
   const u = $("#dstar-urcall"); u.innerHTML = "";
   const urs = ["CQCQCQ", "       U", "       I", "       E"].concat(cfg.dstar.reflectors.map(r => (r.name + r.module).padEnd(7) + "L"));
   urs.forEach(x => u.append(el("button", {type: "button", class: "btn small" + (x === cfg.dstar.rf.urcall ? " sel" : ""),
@@ -545,6 +546,44 @@ $$("[data-add]").forEach(b => b.onclick = () => { const m = b.dataset.add;
 $$("[data-pw]").forEach(b => b.onclick = () => { const p = $("#" + b.dataset.pw); p.type = p.type === "password" ? "text" : "password"; });
 $("#bm-pw").oninput = touch;
 $("#tgif-pw").oninput = touch;
+
+// ---- reflector lists for D-STAR, Fusion, NXDN and M17 (own table + published host files) ----
+var reflLists = {}, reflLoading = {};
+async function loadRefl(mode) {
+  if (reflLists[mode] || reflLoading[mode]) return;
+  reflLoading[mode] = true;
+  try {
+    reflLists[mode] = await (await fetch("/api/lists/" + mode)).json();
+    const dl = $("#refl-" + mode), frag = document.createDocumentFragment();
+    dl.innerHTML = "";
+    reflLists[mode].reflectors.forEach(r => frag.append(el("option", {value: r.name,
+      label: [r.name, r.desc, r.own ? "(your table)" : ""].filter(Boolean).join("  ")})));
+    dl.append(frag);
+    showRefl();
+  } catch (e) { /* typed names still work */ }
+  reflLoading[mode] = false;
+}
+function findRefl(mode, name) {
+  const L = reflLists[mode], want = String(name || "").trim().toUpperCase();
+  if (!L || !want) return null;
+  const norm = x => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const dig = want.replace(/[^0-9]/g, "");
+  return L.reflectors.find(r => r.name.toUpperCase() === want || norm(r.name) === norm(want) ||
+    (mode === "ysf" && String(r.id) === want) || (mode === "nxdn" && dig && String(r.tg) === dig)) || null;
+}
+function showRefl() {
+  ["dstar", "ysf", "nxdn", "m17"].forEach(mode => {
+    loadRefl(mode);
+    const info = $("#refl-" + mode + "-info"), L = reflLists[mode];
+    if (!info) return;
+    const name = (cfg[mode].network || {}).reflector, r = findRefl(mode, name);
+    if (!L) { info.textContent = ""; return; }
+    const src = {live: "published list", cached: "saved copy of the published list", "built-in": "no list yet"};
+    info.textContent = r ? `${r.host}:${r.port}${r.desc ? " - " + r.desc : ""}${r.own ? " (your table)" : ""}`
+      : (name ? "not in the list: add it with its address to the table below"
+              : `${L.reflectors.length} reflectors (${src[L.source] || L.source})`);
+  });
+}
 
 // ---- DMR network server and talkgroup lists (from each network's published list) ----
 var dmrLists = {}, dmrListsLoading = {};

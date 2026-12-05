@@ -2741,3 +2741,37 @@ def test_received_frequency_offset_is_measured(cfg, caplog):
     with caplog.at_level(logging.INFO):
         e._track_offset(np.zeros(10, np.float32))
     assert abs(e.diag["rx_offset_hz"] - 1500) < 30 and "off frequency" in caplog.text
+
+
+def test_reflector_lists_from_host_files(tmp_path):
+    """Pulldowns for D-STAR / Fusion / NXDN / M17: the host files Pi-Star and WPSD use,
+    first source that answers, the page's own table first."""
+    from flexdv.net.lists import Lists
+    files = {"DExtra_Hosts.txt": "# x\nXRF757\t10.0.0.7\nXRF000\t10.0.0.1\n",
+             "XLXHosts.txt": "000;10.0.1.0;4004\n",
+             "YSFHosts.txt": "87125;America-Link;USA;10.0.2.1;42000;012;\n",
+             "NXDNHosts.txt": "65000\t10.0.3.1\t41400\n",
+             "M17Hosts.txt": "M17-M17 10.0.4.1 17000\n"}
+    seen = []
+
+    def fetch_text(url):
+        seen.append(url)
+        if "pistar" in url:
+            raise OSError("403")                       # first source down: the next one answers
+        return files[url.rsplit("/", 1)[1]]
+    L = Lists(tmp_path / "lists.json", fetch=lambda u: {}, autostart=False, fetch_text=fetch_text)
+    for k in ("dstar_xrf", "dstar_xlx", "ysf_hosts", "nxdn_hosts", "m17_hosts"):
+        assert L.refresh(k)
+    assert any("refcheck" in u for u in seen)
+    d = L.reflectors("dstar", [{"name": "XRF757", "module": "A", "host": "192.0.2.9", "port": 30001}])
+    names = [r["name"] for r in d["reflectors"]]
+    assert names[0] == "XRF757" and d["reflectors"][0]["own"] and names.count("XRF757") == 1
+    assert "XLX000" in names
+    assert L.resolve("dstar", "xrf000")["host"] == "10.0.0.1"
+    assert L.resolve("ysf", "America Link")["host"] == "10.0.2.1"            # old setting, new spelling
+    assert L.resolve("ysf", "87125")["port"] == 42000
+    assert L.resolve("nxdn", "TG 65000 World")["host"] == "10.0.3.1"
+    assert L.resolve("m17", "M17-M17")["host"] == "10.0.4.1"
+    assert L.resolve("m17", "M17-NOPE") == {}
+    L2 = Lists(tmp_path / "lists.json", autostart=False)                     # saved copy survives
+    assert L2.resolve("nxdn", "65000")["host"] == "10.0.3.1"
