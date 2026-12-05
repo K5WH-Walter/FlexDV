@@ -68,9 +68,16 @@ COUNTRY = {
 }
 
 
+# where the masters are, for countries with more than one (Brandmeister wiki); pick the nearest
+BM_MASTER_PLACE = {"3102": "Dallas, TX", "3103": "San Jose, CA", "3104": "Chicago, IL"}
+
+
 def _bm_master_entry(mid, country, address) -> dict:
-    name = COUNTRY.get(str(country).upper(), str(country).upper())
-    return {"id": str(mid), "label": f"{mid} - {name}", "address": str(address), "country": str(country).upper()}
+    cc = str(country).upper()
+    name = COUNTRY.get(cc, cc)
+    place = BM_MASTER_PLACE.get(str(mid), "")
+    return {"id": str(mid), "label": f"{mid} - {place or name}", "address": str(address), "country": cc,
+            "country_name": name, "place": place}
 
 
 def _fetch_json(url: str):
@@ -95,13 +102,20 @@ def _lines(text: str):
             yield ln
 
 
-def parse_dextra_hosts(text) -> list[dict]:
-    out = []
-    for ln in _lines(text):
-        f = ln.split()
-        if len(f) >= 2 and f[0].upper().startswith("XRF"):
-            out.append({"name": f[0].upper(), "host": f[1], "port": 30001, "protocol": "dextra"})
-    return out
+def _dstar_hosts(prefix: str, port: int, protocol: str):
+    def parse(text) -> list[dict]:
+        out = []
+        for ln in _lines(text):
+            f = ln.split()
+            if len(f) >= 2 and f[0].upper().startswith(prefix):
+                out.append({"name": f[0].upper(), "host": f[1], "port": port, "protocol": protocol})
+        return out
+    return parse
+
+
+parse_dextra_hosts = _dstar_hosts("XRF", 30001, "dextra")
+parse_dplus_hosts = _dstar_hosts("REF", 20001, "dplus")     # linked through a repeater only (URCALL)
+parse_dcs_hosts = _dstar_hosts("DCS", 30051, "dcs")
 
 
 def parse_xlx_hosts(text) -> list[dict]:
@@ -142,7 +156,9 @@ def parse_m17_hosts(text) -> list[dict]:
     return out
 
 
-REFLECTOR_KEYS = {"dstar": ("dstar_xrf", "dstar_xlx"), "ysf": ("ysf_hosts",), "nxdn": ("nxdn_hosts",),
+REFLECTOR_KEYS = {"dstar": ("dstar_xrf", "dstar_xlx"),
+                  # what a repeater or hotspot can link to by URCALL (REF and DCS too)
+                  "dstar_link": ("dstar_ref", "dstar_xrf", "dstar_dcs", "dstar_xlx"), "ysf": ("ysf_hosts",), "nxdn": ("nxdn_hosts",),
                   "m17": ("m17_hosts",)}
 
 
@@ -181,6 +197,8 @@ class Lists:
         "tgif_tgs": (TGIF_TG_URL, parse_tgif_talkgroups),
         "dstar_xrf": ([h + "DExtra_Hosts.txt" for h in HOSTFILES], parse_dextra_hosts),
         "dstar_xlx": ([h + "XLXHosts.txt" for h in HOSTFILES], parse_xlx_hosts),
+        "dstar_ref": ([h + "DPlus_Hosts.txt" for h in HOSTFILES], parse_dplus_hosts),
+        "dstar_dcs": ([h + "DCS_Hosts.txt" for h in HOSTFILES], parse_dcs_hosts),
         "ysf_hosts": ([h + "YSFHosts.txt" for h in HOSTFILES], parse_ysf_hosts),
         "nxdn_hosts": ([h + "NXDNHosts.txt" for h in HOSTFILES], parse_nxdn_hosts),
         "m17_hosts": ([h + "M17Hosts.txt" for h in HOSTFILES], parse_m17_hosts),
@@ -286,6 +304,8 @@ class Lists:
             tgs, tsrc, when = self.get("tgif_tgs")
         else:
             servers, ssrc, _ = self.get("bm_masters")
+            # relabel (a saved copy may predate the place names)
+            servers = [_bm_master_entry(m["id"], m.get("country", ""), m["address"]) for m in servers]
             tgs, tsrc, when = self.get("bm_tgs")
         tg_list = sorted(({"id": int(k), "name": v} for k, v in tgs.items()), key=lambda t: t["id"])
         return {"network": network, "servers": servers, "servers_source": ssrc,

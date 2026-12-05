@@ -58,6 +58,7 @@
   .quick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .quick button { font: 13px ui-monospace, Menlo, monospace; }
   .quick button.sel { border-color: var(--accent); color: var(--accent); }
+  select.pick + input { margin-top: 4px; }
   .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 14px; }
   .kv div:nth-child(odd) { color: var(--muted); }
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -172,7 +173,7 @@
         <label>Access<select data-k="dmr.rf.access"><option value="simplex">Simplex (direct)</option><option value="repeater">Duplex (repeater or duplex hotspot)</option></select></label>
         <label data-rpt="1">Timeslot<select data-k="dmr.rf.timeslot"><option value="1">1</option><option value="2">2</option></select></label>
         <label title="Transmit with the colour code, talkgroup and call type of the last DMR station heard, so the other radio unmutes. The settings below are used until a station has been heard.">Follow station heard<select data-k="dmr.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
-        <label title="Type a number or part of a name to search the list chosen next to it.">Talkgroup / ID<input data-k="dmr.rf.talkgroup" type="text" inputmode="numeric" list="dmr-rf-tg-list" autocomplete="off"><small id="dmr-rf-tg-name"></small></label>
+        <label title="Pick from your quick picks or the network list chosen next to it, or choose Other to type any talkgroup or private-call ID.">Talkgroup / ID<input data-k="dmr.rf.talkgroup" data-pick="dmr-rf-tg" type="text" inputmode="numeric" autocomplete="off" placeholder="talkgroup or DMR ID"><small id="dmr-rf-tg-name"></small></label>
         <label title="Which network's talkgroup names to offer (the repeater or hotspot's network).">Talkgroup list<select data-k="dmr.rf.tg_list"><option value="brandmeister">Brandmeister</option><option value="tgif">TGIF</option><option value="none">None</option></select></label>
         <label>Call type<select data-k="dmr.rf.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
         <label>Color code<input data-k="dmr.rf.color_code" type="number" min="0" max="15"></label>
@@ -185,14 +186,14 @@
         <label title="Deviation trim. 0 dB = 1944 Hz on the outer symbols.">TX level (dB)<input data-k="dmr.rf.tx_level_db" type="number" step="0.5"></label>
         <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="dmr.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
       </div>
-      <datalist id="dmr-rf-tg-list"></datalist>
+      <p class="hint">Through a hotspot or repeater, the Brandmeister or TGIF server is the one set in that hotspot or repeater (Pi-Star, WPSD), not here. The list above only names the talkgroups.</p>
       <p class="hint" data-rpt="1">On a repeater: listen until the repeater is up, then key. If it is quiet, the first press only wakes it (the status says so): release, wait for it, and key again. The first few transmissions also find the Flex's TX timing; after that it is kept.</p>
     </div>
     <div data-show="dmr:network">
       <p class="hint">FlexDV logs in to the network as a hotspot under your DMR ID (Station tab). Use the network's hotspot security password, not your web login. Key up once on a talkgroup to link it, as on any hotspot. The transmitter is held at 0 W while you talk to the network.</p>
       <div class="grid">
         <label>Network<select data-k="dmr.network.network"><option value="brandmeister">Brandmeister</option><option value="tgif">TGIF</option></select></label>
-        <label data-net="brandmeister">Brandmeister master<select data-k="dmr.network.master" id="bm-masters"></select></label>
+        <label data-net="brandmeister" title="The Brandmeister server FlexDV logs in to, grouped by country. Pick the one nearest you (in the US: 3102 Dallas, 3103 San Jose, 3104 Chicago).">Brandmeister server<select data-k="dmr.network.master" id="bm-masters"></select><small id="bm-master-info"></small></label>
         <label data-net="tgif">TGIF server<select data-k="dmr.network.tgif_server" id="tgif-servers"></select></label>
         <label data-net="brandmeister" title="Set in Brandmeister SelfCare; one password works on every Brandmeister master.">Brandmeister hotspot security password
           <span class="pw"><input id="bm-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" data-pw="bm-pw">show</button></span>
@@ -200,11 +201,10 @@
         <label data-net="tgif" title="From TGIF Self Care (security settings). Blank uses the legacy passw0rd, which some talkgroups (31665) refuse.">TGIF hotspot security key
           <span class="pw"><input id="tgif-pw" type="password" autocomplete="new-password" placeholder="unchanged"><button class="btn small" type="button" data-pw="tgif-pw">show</button></span>
           <small id="tgif-pw-state"></small></label>
-        <label title="Type a number or part of a name to search the network's talkgroup list.">Talkgroup<input data-k="dmr.network.talkgroup" type="text" inputmode="numeric" list="dmr-tg-list" autocomplete="off"><small id="dmr-tg-name"></small></label>
+        <label title="Pick from your quick picks or the network's talkgroup list, or choose Other to type any talkgroup or private-call ID.">Talkgroup<input data-k="dmr.network.talkgroup" data-pick="dmr-tg" type="text" inputmode="numeric" autocomplete="off" placeholder="talkgroup or DMR ID"><small id="dmr-tg-name"></small></label>
         <label>Call type<select data-k="dmr.network.call_type"><option value="group">Group</option><option value="private">Private</option></select></label>
         <label title="2: logs in as a simplex hotspot (most common). 1: logs in as a duplex hotspot and uses timeslot 1 only.">Timeslot<select data-k="dmr.network.timeslot"><option value="2">2 (simplex hotspot)</option><option value="1">1 (duplex hotspot)</option></select></label>
       </div>
-      <datalist id="dmr-tg-list"></datalist>
       <p class="hint" id="dmr-list-src"></p>
     </div>
     <div class="quick" id="dmr-quick"></div>
@@ -221,11 +221,12 @@
     <h2>D-STAR</h2>
     <div class="seg" data-op="dstar"></div>
     <div data-show="dstar:rf">
-      <p class="hint">Through the transverter to another D-STAR radio, a repeater or a hotspot. For simplex radio-to-radio, leave RPT1 and RPT2 blank (FlexDV sends DIRECT) and URCALL at CQCQCQ. The dial shows the D-STAR channel. To link a reflector through a repeater, set URCALL to something like <span class="mono">REF030CL</span>, key up once, then return to <span class="mono">CQCQCQ</span>. <span class="mono">       U</span> unlinks.</p>
+      <p class="hint">Through the transverter to another D-STAR radio, a repeater or a hotspot. For simplex radio-to-radio, leave RPT1 and RPT2 blank (FlexDV sends DIRECT) and URCALL at CQCQCQ. The dial shows the D-STAR channel. To link a reflector through a repeater or hotspot, pick it in the URCALL list (REF, XRF, DCS and XLX) with the module next to it, key up once, then pick <span class="mono">CQCQCQ</span> again. Unlink, Echo and Info are in the same list.</p>
       <div class="grid">
         <label title="Blank in Duplex: FlexDV uses the repeater it last heard on the frequency.">RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
         <label>RPT2 (gateway)<input data-k="dstar.rf.rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
-        <label>URCALL<input data-k="dstar.rf.urcall" maxlength="8"></label>
+        <label title="CQCQCQ to talk, or a link command for the repeater or hotspot: pick a reflector and the module next to it, key up once, then go back to CQCQCQ.">URCALL<input data-k="dstar.rf.urcall" data-pick="dstar-ur" maxlength="8" placeholder="8 characters"><small id="dstar-ur-info"></small></label>
+        <label data-urlink="dstar">Link module<select id="dstar-link-mod" data-modsel="dstar"></select></label>
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
         <label>Slow-data message<input data-k="dstar.rf.message" maxlength="20"></label>
         <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit. Satellite split: put a second slice in D-STAR for the uplink and make it the TX slice; FlexDV receives the downlink while transmitting.">Access<select data-k="dstar.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option><option value="split">Satellite split (two slices)</option></select></label>
@@ -236,12 +237,11 @@
         <label title="Bit sync sent before the header. Icom radios need about 250 ms; raise it if the other radio misses the start.">Preamble (ms)<input data-k="dstar.rf.preamble_ms" type="number" step="50" min="100" max="1000"></label>
         <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="dstar.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
       </div>
-      <div class="quick" id="dstar-urcall"></div>
     </div>
     <div data-show="dstar:network">
       <p class="hint">Direct link from the Flex. XRF and XLX reflectors (DExtra) work in this build. REF (DPlus) and DCS are on the roadmap.</p>
       <div class="grid">
-        <label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="dstar.network.reflector" type="text" list="refl-dstar" autocomplete="off"><small id="refl-dstar-info"></small></label><datalist id="refl-dstar"></datalist>
+        <label title="Pick from your own table (listed first) or the published list, or choose Other to type a reflector by name.">Reflector<input data-k="dstar.network.reflector" data-pick="refl-dstar" type="text" autocomplete="off"><small id="refl-dstar-info"></small></label>
         <label>Module<select data-k="dstar.network.module" data-letters></select></label>
       </div>
     </div>
@@ -260,8 +260,8 @@
     <div data-show="ysf:rf">
       <p class="hint">Through the transverter to another Fusion radio (DN mode), a repeater or a hotspot. For radio-to-radio, leave both DG-IDs at 0. Many hotspots pick the room by DG-ID.</p>
       <div class="grid">
-        <label>DG-ID transmit<input data-k="ysf.rf.dg_id_tx" type="number" min="0" max="99"></label>
-        <label>DG-ID receive<input data-k="ysf.rf.dg_id_rx" type="number" min="0" max="99"></label>
+        <label title="0 talks to every Fusion radio. A hotspot or repeater may use DG-ID to choose a room or network.">DG-ID transmit<input data-k="ysf.rf.dg_id_tx" data-pick="dgid" type="number" min="0" max="99"></label>
+        <label title="0 hears every station.">DG-ID receive<input data-k="ysf.rf.dg_id_rx" data-pick="dgid" type="number" min="0" max="99"></label>
         <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="ysf.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
         <label title="Where FlexDV places this mode's signal inside the radio's audio passband (normally 5000). The transmit and receive offsets follow it. Takes effect when the mode is selected again.">Signal tone (Hz)<input data-k="ysf.rf.offset_hz" type="number" step="100" min="2000" max="8000"></label>
         <label data-dup="ysf" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="ysf.rf.repeater_offset_khz" type="number" step="5"></label>
@@ -273,7 +273,7 @@
       </div>
     </div>
     <div data-show="ysf:network">
-      <div class="grid"><label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector / room<input data-k="ysf.network.reflector" type="text" list="refl-ysf" autocomplete="off"><small id="refl-ysf-info"></small></label><datalist id="refl-ysf"></datalist></div>
+      <div class="grid"><label title="Pick from your own table (listed first) or the published list, or choose Other to type a reflector by name.">Reflector / room<input data-k="ysf.network.reflector" data-pick="refl-ysf" type="text" autocomplete="off"><small id="refl-ysf-info"></small></label></div>
     </div>
   </div>
   <div class="card">
@@ -292,7 +292,7 @@
         <label title="Your NXDN ID (16-bit, from radioid.net)">NXDN ID<input data-k="nxdn.rf.nxdn_id" type="number" min="0" max="65519"></label>
         <label>RAN<input data-k="nxdn.rf.ran" type="number" min="0" max="63"></label>
         <label title="Transmit with the RAN, talkgroup and call options of the last NXDN station heard, so the other radio unmutes. RAN and Talkgroup below are used until a station has been heard.">Follow station heard<select data-k="nxdn.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
-        <label>Talkgroup<input data-k="nxdn.rf.talkgroup" type="number"></label>
+        <label title="Through a hotspot or repeater this picks the NXDN reflector talkgroup (from the published list). Choose Other to type any talkgroup.">Talkgroup<input data-k="nxdn.rf.talkgroup" data-pick="nxdn-tg" type="number" min="0" max="65535"></label>
         <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="nxdn.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
         <label title="Where FlexDV places this mode's signal inside the radio's audio passband (normally 5000). The transmit and receive offsets follow it. Takes effect when the mode is selected again.">Signal tone (Hz)<input data-k="nxdn.rf.offset_hz" type="number" step="100" min="2000" max="8000"></label>
         <label data-dup="nxdn" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="nxdn.rf.repeater_offset_khz" type="number" step="5"></label>
@@ -302,7 +302,7 @@
       </div>
     </div>
     <div data-show="nxdn:network">
-      <div class="grid"><label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="nxdn.network.reflector" type="text" list="refl-nxdn" autocomplete="off"><small id="refl-nxdn-info"></small></label><datalist id="refl-nxdn"></datalist></div>
+      <div class="grid"><label title="Pick from your own table (listed first) or the published list, or choose Other to type a reflector by name.">Reflector<input data-k="nxdn.network.reflector" data-pick="refl-nxdn" type="text" autocomplete="off"><small id="refl-nxdn-info"></small></label></div>
     </div>
   </div>
   <div class="card">
@@ -319,7 +319,8 @@
     <div data-show="m17:rf">
       <p class="hint">Through the transverter. Use <span class="mono">@ALL</span> for a general call, or a callsign. Some repeaters and hotspots take a reflector in the destination, like <span class="mono">M17-M17 A</span>. M17 doesn't need the AMBE stick.</p>
       <div class="grid">
-        <label>Destination<input data-k="m17.rf.destination" maxlength="9"></label>
+        <label title="@ALL to talk, or a command for the repeater or hotspot: pick a reflector and the module next to it to link.">Destination<input data-k="m17.rf.destination" data-pick="m17-dest" maxlength="9" placeholder="callsign or @ALL"><small id="m17-dest-info"></small></label>
+        <label data-urlink="m17">Link module<select id="m17-link-mod" data-modsel="m17"></select></label>
         <label>CAN (0-15)<input data-k="m17.rf.can" type="number" min="0" max="15"></label>
         <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="m17.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
         <label title="Where FlexDV places this mode's signal inside the radio's audio passband (normally 5000). The transmit and receive offsets follow it. Takes effect when the mode is selected again.">Signal tone (Hz)<input data-k="m17.rf.offset_hz" type="number" step="100" min="2000" max="8000"></label>
@@ -331,7 +332,7 @@
     </div>
     <div data-show="m17:network">
       <div class="grid">
-        <label title="Type part of a name or number to search the published reflector list, or type a reflector by name. Your own entries in the table below come first.">Reflector<input data-k="m17.network.reflector" type="text" list="refl-m17" autocomplete="off"><small id="refl-m17-info"></small></label><datalist id="refl-m17"></datalist>
+        <label title="Pick from your own table (listed first) or the published list, or choose Other to type a reflector by name.">Reflector<input data-k="m17.network.reflector" data-pick="refl-m17" type="text" autocomplete="off"><small id="refl-m17-info"></small></label>
         <label>Module<select data-k="m17.network.module" data-letters></select></label>
       </div>
     </div>
@@ -525,10 +526,6 @@ function render() {
   if (cfg.dmr.rf.tg_list && cfg.dmr.rf.tg_list !== "none") loadLists(cfg.dmr.rf.tg_list);
   showTgName();
   showRefl();
-  const u = $("#dstar-urcall"); u.innerHTML = "";
-  const urs = ["CQCQCQ", "       U", "       I", "       E"].concat(cfg.dstar.reflectors.map(r => (r.name + r.module).padEnd(7) + "L"));
-  urs.forEach(x => u.append(el("button", {type: "button", class: "btn small" + (x === cfg.dstar.rf.urcall ? " sel" : ""),
-    text: x.trim() || x, title: JSON.stringify(x), on: {click: () => { cfg.dstar.rf.urcall = x; touch(); render(); }}})));
   const me = $("#mode-enable"); me.innerHTML = "";
   Object.keys(cfg.modes).forEach(m => { const cb = el("input", {type: "checkbox"}); cb.checked = cfg.modes[m]; cb.style.width = "auto";
     cb.onchange = () => { cfg.modes[m] = cb.checked; touch(); };
@@ -536,6 +533,7 @@ function render() {
   $("#bm-pw-state").textContent = cfg.dmr.network.password_set ? "A password is saved. Leave blank to keep it." : "No password saved yet.";
   $("#tgif-pw-state").textContent = cfg.dmr.network.tgif_password_set ? "A key is saved. Leave blank to keep it." : "No key saved: the legacy passw0rd is used.";
   bindInputs();
+  fillPicks();
 }
 
 $("#tg-add").onclick = () => { cfg.dmr.talkgroups.push({id: 0, name: ""}); touch(); render(); };
@@ -554,12 +552,7 @@ async function loadRefl(mode) {
   reflLoading[mode] = true;
   try {
     reflLists[mode] = await (await fetch("/api/lists/" + mode)).json();
-    const dl = $("#refl-" + mode), frag = document.createDocumentFragment();
-    dl.innerHTML = "";
-    reflLists[mode].reflectors.forEach(r => frag.append(el("option", {value: r.name,
-      label: [r.name, r.desc, r.own ? "(your table)" : ""].filter(Boolean).join("  ")})));
-    dl.append(frag);
-    showRefl();
+    showRefl(); fillPicks();
   } catch (e) { /* typed names still work */ }
   reflLoading[mode] = false;
 }
@@ -572,6 +565,7 @@ function findRefl(mode, name) {
     (mode === "ysf" && String(r.id) === want) || (mode === "nxdn" && dig && String(r.tg) === dig)) || null;
 }
 function showRefl() {
+  loadRefl("dstar_link");
   ["dstar", "ysf", "nxdn", "m17"].forEach(mode => {
     loadRefl(mode);
     const info = $("#refl-" + mode + "-info"), L = reflLists[mode];
@@ -593,7 +587,7 @@ async function loadLists(net) {
   try {
     dmrLists[net] = await (await fetch("/api/lists/dmr/" + net)).json();
     fillServers($(net === "tgif" ? "#tgif-servers" : "#bm-masters"));
-    showTgName();
+    showTgName(); fillPicks();
   } catch (e) { /* page still works with typed values */ }
   dmrListsLoading[net] = false;
 }
@@ -604,18 +598,21 @@ function fillServers(sel) {
   const L = dmrLists[net];
   sel.innerHTML = "";
   const servers = L ? L.servers : [];
-  servers.forEach(s => sel.append(el("option", {value: s.id, text: s.label})));
+  if (net === "tgif") servers.forEach(s => sel.append(el("option", {value: s.id, text: s.label})));
+  else {   // one group per country, the chosen server's country first
+    const byC = {};
+    servers.forEach(s => (byC[s.country_name || s.country || "Other"] ??= []).push(s));
+    const mine = (servers.find(s => s.id === cur) || {}).country_name;
+    Object.keys(byC).sort((a, b) => (b === mine) - (a === mine) || a.localeCompare(b)).forEach(c => {
+      const g = el("optgroup", {label: c});
+      byC[c].forEach(s => g.append(el("option", {value: s.id, text: s.label})));
+      sel.append(g);
+    });
+  }
   if (cur && !servers.some(s => s.id === cur)) sel.append(el("option", {value: cur, text: cur}));
   sel.value = cur;
-}
-function fillTalkgroups(dl, net) {
-  const L = dmrLists[net];
-  if (net === "none") { if (dl.dataset.net !== "none") { dl.innerHTML = ""; dl.dataset.net = "none"; } return; }
-  if (!L || dl.dataset.net === net) return;
-  dl.innerHTML = ""; dl.dataset.net = net;
-  const frag = document.createDocumentFragment();
-  L.talkgroups.forEach(t => frag.append(el("option", {value: String(t.id), label: t.name ? `${t.id} ${t.name}` : String(t.id)})));
-  dl.append(frag);
+  if (net !== "tgif") { const s = servers.find(s => s.id === cur), i = $("#bm-master-info");
+    if (i) i.textContent = s ? `${s.country_name || s.country}${s.place ? ", " + s.place : ""} - ${s.address}` : ""; }
 }
 function tgName(net, id) {
   const L = dmrLists[net], t = L && L.talkgroups.find(t => t.id === Number(id));
@@ -623,15 +620,123 @@ function tgName(net, id) {
 }
 function showTgName() {
   const net = cfg.dmr.network.network || "brandmeister", L = dmrLists[net];
-  fillTalkgroups($("#dmr-tg-list"), net);
   $("#dmr-tg-name").textContent = tgName(net, cfg.dmr.network.talkgroup);
   if (L) {
     const src = {live: "from the network's list", cached: "saved copy of the network's list", "built-in": "built-in short list (no internet yet)"};
     $("#dmr-list-src").textContent = `${L.talkgroups.length} talkgroups, ${L.servers.length} servers (${src[L.talkgroups_source] || L.talkgroups_source}).`;
   }
   const rnet = cfg.dmr.rf.tg_list || "brandmeister";
-  fillTalkgroups($("#dmr-rf-tg-list"), rnet);
   $("#dmr-rf-tg-name").textContent = rnet === "none" ? "" : tgName(rnet, cfg.dmr.rf.talkgroup);
+}
+
+// ---- pulldowns: every talkgroup / reflector / destination field gets a list of choices ----
+// The typed box stays underneath; "Other" shows it for anything not in the list.
+const OTHER = "\u0000other";
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+function pickSelect(inp) {
+  let sel = inp.previousElementSibling;
+  if (sel && sel.classList.contains("pick")) return sel;
+  sel = el("select", {class: "pick"});
+  inp.before(sel);
+  sel.onchange = () => {
+    if (sel.value === OTHER) { inp.dataset.manual = "1"; inp.style.display = ""; inp.focus(); return; }
+    delete inp.dataset.manual;
+    inp.value = sel.value; inp.onchange && inp.onchange(); fillPicks();
+  };
+  return sel;
+}
+// groups: [[group label or "", [[value, text], ...]], ...]
+function fillPick(inp, groups, sig, otherText) {
+  const sel = pickSelect(inp);
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = ""; sel.dataset.sig = sig;
+    const frag = document.createDocumentFragment();
+    groups.forEach(([label, items]) => {
+      if (!items.length) return;
+      const box = label ? el("optgroup", {label}) : frag;
+      items.forEach(([v, t]) => box.append(el("option", {value: String(v), text: t})));
+      if (label) frag.append(box);
+    });
+    if (otherText) frag.append(el("option", {value: OTHER, text: otherText}));
+    sel.append(frag);
+  }
+  const v = String(inp.value), listed = v !== "" && [...sel.options].some(o => o.value === v);
+  if (listed && !inp.dataset.manual) { sel.value = v; inp.style.display = "none"; }
+  else if (otherText) { sel.value = OTHER; inp.style.display = ""; }
+  else { sel.value = v; inp.style.display = "none"; }
+}
+function tgGroups(net) {
+  const own = cfg.dmr.talkgroups.filter(t => t.id).map(t => [t.id, `${t.id}  ${t.name || ""}`]);
+  const L = net && net !== "none" ? dmrLists[net] : null;
+  const name = {brandmeister: "Brandmeister", tgif: "TGIF"}[net] || net;
+  return [["Your quick picks", own], [L ? `${name} talkgroups (${L.talkgroups.length})` : "", L ? L.talkgroups.map(t => [t.id, `${t.id}  ${t.name}`]) : []]];
+}
+function reflGroups(mode) {
+  const L = reflLists[mode], items = L ? L.reflectors : [];
+  const text = r => mode === "ysf" ? `${r.name}${r.desc ? "  - " + r.desc : ""}  (${r.id})` : `${r.name}${r.desc ? "  - " + r.desc : ""}`;
+  return [["Your table", items.filter(r => r.own).map(r => [r.name, text(r)])],
+          [L ? `Published list (${items.filter(r => !r.own).length})` : "", items.filter(r => !r.own).map(r => [r.name, text(r)])]];
+}
+function linkTarget(mode, v) {     // "XRF757AL" -> {name: "XRF757", mod: "A"}; "M17-M17 A" -> {name: "M17-M17", mod: "A"}
+  v = String(v || "");
+  if (mode === "dstar") { const m = /^([A-Z]{3}[0-9A-Z]{3})([A-Z])L$/.exec(v); return m ? {name: m[1], mod: m[2]} : null; }
+  const m = /^(M17-[0-9A-Z]{3}) ([A-Z])$/.exec(v); return m ? {name: m[1], mod: m[2]} : null;
+}
+function fillModSel(mode, cur) {
+  const sel = $(`#${mode}-link-mod`);
+  if (!sel.options.length) {
+    LETTERS.forEach(c => sel.append(el("option", {value: c, text: c})));
+    sel.onchange = () => { const k = mode === "dstar" ? "urcall" : "destination", t = linkTarget(mode, cfg[mode].rf[k]);
+      if (t) { cfg[mode].rf[k] = mode === "dstar" ? t.name + sel.value + "L" : `${t.name} ${sel.value}`; touch(); render(); } };
+  }
+  const t = linkTarget(mode, cur);
+  if (t) sel.value = t.mod;
+  $$(`[data-urlink="${mode}"]`).forEach(e => e.style.display = t ? "" : "none");
+  return sel.value || "A";
+}
+function fillPicks() {
+  if (!cfg) return;
+  const net = cfg.dmr.network.network || "brandmeister", rnet = cfg.dmr.rf.tg_list || "brandmeister";
+  const own = JSON.stringify(cfg.dmr.talkgroups);
+  const dl = n => (dmrLists[n] ? dmrLists[n].talkgroups.length : 0);
+  $$("[data-pick]").forEach(inp => {
+    const kind = inp.dataset.pick;
+    if (kind === "dmr-tg") fillPick(inp, tgGroups(net), `${net}:${dl(net)}:${own}`, "Other: type a talkgroup or ID...");
+    else if (kind === "dmr-rf-tg") fillPick(inp, tgGroups(rnet), `${rnet}:${dl(rnet)}:${own}`, "Other: type a talkgroup or ID...");
+    else if (kind.startsWith("refl-")) { const m = kind.slice(5), L = reflLists[m];
+      fillPick(inp, reflGroups(m), `${m}:${L ? L.reflectors.length : 0}`, "Other: type a reflector..."); }
+    else if (kind === "dgid") {
+      const items = [[0, "0  everyone (radio to radio)"]];
+      for (let i = 1; i < 100; i++) items.push([i, String(i)]);
+      fillPick(inp, [["", items]], "dgid", null);
+    }
+    else if (kind === "nxdn-tg") { const L = reflLists.nxdn;
+      const own = cfg.nxdn.reflectors.filter(r => r.tg).map(r => [r.tg, `${r.tg}  ${r.name || ""}`]);
+      const tgs = L ? L.reflectors.filter(r => r.tg && !r.own).map(r => [r.tg, String(r.tg)]) : [];
+      fillPick(inp, [["", [[65535, "65535  all call"]]], ["Your table", own], [L ? `NXDN reflector talkgroups (${tgs.length})` : "", tgs]],
+               `nxdn:${tgs.length}:${JSON.stringify(own)}`, "Other: type a talkgroup...");
+    }
+    else if (kind === "dstar-ur") {
+      const mod = fillModSel("dstar", inp.value), L = reflLists.dstar_link;
+      const names = L ? L.reflectors.filter(r => /^[A-Z]{3}[0-9A-Z]{3}$/.test(r.name)) : [];
+      fillPick(inp, [["Talk", [["CQCQCQ", "CQCQCQ  talk (to whatever is linked)"]]],
+        ["Repeater commands", [["       U", "Unlink  (_______U)"], ["       E", "Echo test  (_______E)"], ["       I", "Info  (_______I)"]]],
+        [L ? `Link a reflector, module ${mod} (${names.length})` : "", names.map(r => [r.name + mod + "L", `${r.name}${mod}L  ${r.desc || {dplus: "REF (DPlus)", dextra: "XRF (DExtra)", dcs: "DCS"}[r.protocol] || ""}`])]],
+        `dstar:${mod}:${names.length}`, "Other: type URCALL (a callsign or command)...");
+      const t = linkTarget("dstar", inp.value);
+      $("#dstar-ur-info").textContent = t ? `Links the repeater to ${t.name} module ${t.mod}. Key up once, then go back to CQCQCQ.` : "";
+    }
+    else if (kind === "m17-dest") {
+      const mod = fillModSel("m17", inp.value), L = reflLists.m17;
+      const names = L ? L.reflectors.map(r => r.name).filter(n => /^M17-[0-9A-Z]{3}$/.test(n)) : [];
+      fillPick(inp, [["Talk", [["@ALL", "@ALL  everyone"]]],
+        ["Repeater / hotspot commands", [["ECHO", "ECHO  echo test"], ["INFO", "INFO  link status"], ["UNLINK", "UNLINK"]]],
+        [L ? `Link a reflector, module ${mod} (${names.length})` : "", names.map(n => [`${n} ${mod}`, `${n} ${mod}`])]],
+        `m17:${mod}:${names.length}`, "Other: type a callsign...");
+      const t = linkTarget("m17", inp.value);
+      $("#m17-dest-info").textContent = t ? `Asks the repeater or hotspot to link ${t.name} module ${t.mod}.` : "";
+    }
+  });
 }
 
 $("#save").onclick = async () => {

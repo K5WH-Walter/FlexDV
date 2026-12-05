@@ -1677,7 +1677,8 @@ def test_lists_builtin_then_live_and_cached(tmp_path):
     lists, calls = _fake_lists(tmp_path)
     d = lists.dmr("brandmeister")
     assert d["servers_source"] == "built-in" and len(d["servers"]) == 40 and d["talkgroups_source"] == "built-in"
-    assert {"id": "3102", "label": "3102 - United States", "address": "74.91.114.19", "country": "US"} in d["servers"]
+    assert {"id": "3102", "label": "3102 - Dallas, TX", "address": "74.91.114.19", "country": "US",
+            "country_name": "United States", "place": "Dallas, TX"} in d["servers"]
     assert lists.refresh("bm_masters") and lists.refresh("bm_tgs") and lists.refresh("tgif_tgs")
     d = lists.dmr("brandmeister")
     assert [s["id"] for s in d["servers"]] == ["2341", "3102"] and d["servers_source"] == "live"
@@ -2775,3 +2776,33 @@ def test_reflector_lists_from_host_files(tmp_path):
     assert L.resolve("m17", "M17-NOPE") == {}
     L2 = Lists(tmp_path / "lists.json", autostart=False)                     # saved copy survives
     assert L2.resolve("nxdn", "65000")["host"] == "10.0.3.1"
+
+
+def test_dstar_link_list_and_bm_server_places(tmp_path):
+    """K5WH: pulldowns for RF too (URCALL link targets incl. REF/DCS), and Brandmeister
+    servers that say where they are, so each area can pick the nearest."""
+    from flexdv.net.lists import Lists
+    files = {"DExtra_Hosts.txt": "XRF757\t10.0.0.7\n", "XLXHosts.txt": "000;10.0.1.0;4004\n",
+             "DPlus_Hosts.txt": "REF001\t10.0.5.1\nREF030\t10.0.5.30\n", "DCS_Hosts.txt": "DCS006\t10.0.6.6\n"}
+    L = Lists(tmp_path / "l.json", fetch=lambda u: [{"id": 3102, "country": "us", "address": "74.91.114.19"},
+                                                     {"id": 2341, "country": "GB", "address": "1.2.3.4"}],
+              autostart=False, fetch_text=lambda u: files[u.rsplit("/", 1)[1]])
+    for k in ("dstar_xrf", "dstar_xlx", "dstar_ref", "dstar_dcs", "bm_masters"):
+        assert L.refresh(k)
+    link = {r["name"]: r for r in L.reflectors("dstar_link")["reflectors"]}
+    assert link["REF030"]["protocol"] == "dplus" and link["DCS006"]["port"] == 30051 and "XRF757" in link
+    assert "REF001" not in [r["name"] for r in L.reflectors("dstar")["reflectors"]]   # network: DExtra only
+    sv = {s["id"]: s for s in L.dmr("brandmeister")["servers"]}
+    assert sv["3102"]["label"] == "3102 - Dallas, TX" and sv["3102"]["country_name"] == "United States"
+    assert sv["2341"]["label"] == "2341 - United Kingdom"
+
+
+def test_web_page_has_pulldowns_for_every_choice_field():
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    for k, kind in [("dmr.rf.talkgroup", "dmr-rf-tg"), ("dmr.network.talkgroup", "dmr-tg"),
+                    ("dstar.rf.urcall", "dstar-ur"), ("m17.rf.destination", "m17-dest"),
+                    ("nxdn.rf.talkgroup", "nxdn-tg"), ("ysf.rf.dg_id_tx", "dgid"),
+                    ("dstar.network.reflector", "refl-dstar"), ("ysf.network.reflector", "refl-ysf"),
+                    ("nxdn.network.reflector", "refl-nxdn"), ("m17.network.reflector", "refl-m17")]:
+        assert f'data-k="{k}" data-pick="{kind}"' in page, k
+    assert "<datalist" not in page and 'id="bm-masters"' in page

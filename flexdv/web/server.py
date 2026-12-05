@@ -4,6 +4,7 @@ GET  /               the page
 GET  /api/config     configuration (hotspot password never sent back)
 GET  /api/lists/dmr/<brandmeister|tgif>  servers and talkgroups for the pulldowns
 GET  /api/lists/<dstar|ysf|nxdn|m17>     reflectors (own table + published host files)
+GET  /api/lists/dstar_link               everything a D-STAR repeater can link by URCALL (REF/XRF/DCS/XLX)
 GET  /api/heard        stations heard (all modes) + user database status
 POST /api/userdb/update  download the RadioID user database now
 POST /api/config     save changes, re-link the network
@@ -106,9 +107,10 @@ class WebServer:
                 return await self._send(w, 503, {"error": "no user database"})
             started = app.userdb.update_async(reason="requested on the page")
             return await self._send(w, 200, {"started": started, **app.userdb.status()})
-        if method == "GET" and path in ("/api/lists/dstar", "/api/lists/ysf", "/api/lists/nxdn", "/api/lists/m17"):
+        if method == "GET" and path in ("/api/lists/dstar", "/api/lists/ysf", "/api/lists/nxdn", "/api/lists/m17",
+                                        "/api/lists/dstar_link"):
             mode = path.rsplit("/", 1)[1]
-            own = app.ctx.config.get(mode, "reflectors") or []
+            own = app.ctx.config.get(mode.split("_")[0], "reflectors") or []
             return await self._send(w, 200, app.ctx.net.lists().reflectors(mode, own))
         if method == "GET" and path in ("/api/lists/dmr/brandmeister", "/api/lists/dmr/tgif"):
             lists = app.ctx.net.lists()
