@@ -84,9 +84,15 @@ class NxdnEngine(AmbeEngine):
         (an AT-890 on another RAN or group ignores us even though it can decode us)."""
         return bool(self._rf("follow_heard", True)) and self._rf("learned_ran") is not None
 
+    # NXDNGateway's own talkgroup: keying it unlinks the repeater ("not linked"), and the
+    # gateway's announcements come from it, so it is never one to follow
+    GATEWAY_TG = 9999
+
     def _tg(self) -> int:
         try:
-            if self._follow() and self._rf("learned_tg") is not None:
+            # through a repeater or hotspot the talkgroup picks the reflector: always the one chosen
+            # (K5WH: following the gateway's "not linked" announcement keyed TG 9999, which unlinks)
+            if self._follow() and self.access() != "duplex" and self._rf("learned_tg") not in (None, self.GATEWAY_TG):
                 return int(self._rf("learned_tg")) & 0xFFFF
             return int(self._rf("talkgroup", 65000) or 0) & 0xFFFF
         except (TypeError, ValueError):
@@ -116,7 +122,7 @@ class NxdnEngine(AmbeEngine):
         if ran is not None and ran != self._rf("learned_ran"):
             upd["learned_ran"] = ran
         if call is not None and call.msg == N.MSG_VCALL:
-            if call.dst != self._rf("learned_tg"):
+            if call.dst != self._rf("learned_tg") and call.dst != self.GATEWAY_TG:
                 upd["learned_tg"] = call.dst
             if call.template and call.template.hex() != self._rf("learned_vcall") and \
                     not (partial and self._rf("learned_vcall")):

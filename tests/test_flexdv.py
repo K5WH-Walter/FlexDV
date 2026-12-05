@@ -3005,3 +3005,17 @@ def test_dextra_transmit_packets_and_header_receive(cfg):
 def test_diagnostics_page_shows_the_log_address():
     page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
     assert 'id="log-url"' in page and 'location.origin + "/api/log"' in page and 'id="log-copy"' in page
+
+
+def test_nxdn_repeater_uses_the_chosen_talkgroup_not_the_gateway_one(cfg):
+    """K5WH: through the repeater FlexDV followed TG 9999 (NXDNGateway's 'not linked'
+    announcement); keying 9999 unlinks. Duplex always uses the talkgroup chosen."""
+    from flexdv.modes.nxdn import NxdnEngine
+    cfg.update({"nxdn": {"rf": {"nxdn_id": 3673, "talkgroup": 31665, "access": "duplex", "follow_heard": True,
+                                "learned_ran": 3, "learned_tg": 9999}}})
+    e = NxdnEngine(WaveformContext(cfg))
+    assert e._tg() == 31665 and e._ran() == 3
+    cfg.update({"nxdn": {"rf": {"access": "simplex", "learned_tg": 9999}}})
+    assert e._tg() == 31665                       # never 9999
+    cfg.update({"nxdn": {"rf": {"learned_tg": 200}}})
+    assert e._tg() == 200                         # simplex: follow the station heard
