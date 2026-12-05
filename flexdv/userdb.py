@@ -185,8 +185,8 @@ class UserDb:
         src = str(src or "").strip()
         out = {"call": "", "name": "", "location": "", "id": ""}
         with self._lock:
-            if src.isdigit() and mode in ("DMR", "NXDN"):
-                kind = mode.lower()
+            if src.isdigit() and mode in ("DMR", "NXDN", "P25"):
+                kind = "dmr" if mode == "P25" else mode.lower()      # P25 IDs are DMR IDs on the ham networks
                 r = self.db.execute("SELECT id, call, name, loc FROM users WHERE kind = ? AND id = ?",
                                     (kind, int(src))).fetchone()
                 out["id"] = src
@@ -201,7 +201,7 @@ class UserDb:
                                     "ORDER BY kind = 'dmr' DESC LIMIT 1", (call,)).fetchone()
         if r:
             out.update({"call": r[1], "name": r[2], "location": r[3]})
-            if not out["id"] and mode in ("DMR", "NXDN"):
+            if not out["id"] and mode in ("DMR", "NXDN", "P25"):
                 out["id"] = str(r[0])
         return out
 

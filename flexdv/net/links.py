@@ -216,3 +216,90 @@ class DExtraReflector(_Keepalive):
 
     def unlink(self):
         self.transport.sendto(self.cs + self.my_module.encode() + b" \x00")
+
+
+# ---- P25 (P25Reflector: the voice records MMDVMHost sends P25Gateway, polled with 0xF0) ------
+P25_REC = {
+    0x62: bytes((0x62, 0x02, 0x02, 0x0C, 0x0B, 0x12, 0x64, 0x00, 0x00, 0x80)) + bytes(12),
+    0x6B: bytes((0x6B, 0x02, 0x02, 0x0C, 0x0B, 0x12, 0x64, 0x00, 0x00, 0x80)) + bytes(12),
+    0x63: bytes((0x63,)) + bytes(12) + b"\x02", 0x6C: bytes((0x6C,)) + bytes(12) + b"\x02",
+    0x67: bytes((0x67, 0xF0, 0x9D, 0x6A)) + bytes(12) + b"\x02",
+    0x68: bytes((0x68, 0x19, 0xD4, 0x26)) + bytes(12) + b"\x02",
+    0x69: bytes((0x69, 0xE0, 0xEB, 0x7B)) + bytes(12) + b"\x02",
+    0x71: bytes((0x71, 0xAC, 0xB8, 0xA4)) + bytes(12) + b"\x02",
+    0x72: bytes((0x72, 0x9B, 0xDC, 0x75)) + bytes(12) + b"\x02",
+    0x6A: bytes((0x6A, 0x00, 0x00, 0x02)) + bytes(12), 0x73: bytes((0x73, 0x00, 0x00, 0x02)) + bytes(12),
+}
+for _t in (0x64, 0x65, 0x66, 0x6D, 0x6E, 0x6F, 0x70):
+    P25_REC[_t] = bytes((_t,)) + bytes(15) + b"\x02"
+P25_END = bytes((0x80,)) + bytes(16)
+# where each record carries its IMBE frame (11 bytes)
+P25_IMBE_AT = {0x62: 10, 0x63: 1, 0x6A: 4, 0x6B: 10, 0x6C: 1, 0x73: 4,
+               **{t: 5 for t in (0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72)}}
+LDU1_RECS = (0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A)
+LDU2_RECS = (0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x73)
+
+
+class P25Reflector(_Keepalive):
+    mode = "P25"
+
+    def __init__(self, callsign: str, tg: int, host: str, port: int = 41000):
+        super().__init__(host, port)
+        self.cs = callsign.upper().ljust(10)[:10].encode()
+        self.tg = tg
+        self._rx = {"src": 0, "dst": 0, "lcf": 0}
+
+    def link(self):
+        self.transport.sendto(b"\xF0" + self.cs)
+
+    poll = link
+
+    def unlink(self):
+        self.transport.sendto(b"\xF1" + self.cs)
+
+    def handle(self, data):
+        if not data:
+            return
+        t = data[0]
+        if t == 0xF0:
+            if not self.state.startswith("linked"):
+                log.info("P25: linked to TG %d at %s:%d", self.tg, self.host, self.port)
+            self.state = f"linked TG {self.tg}"
+            return
+        if t == 0x80:
+            if self.listener is not None and hasattr(self.listener, "net_p25"):
+                self.listener.net_p25(self._rx["src"], self._rx["dst"], None, True)
+            return
+        at = P25_IMBE_AT.get(t)
+        if at is None or len(data) < at + 11:
+            return
+        self.state = f"linked TG {self.tg} (traffic)"
+        r = self._rx
+        if t == 0x64:
+            r["lcf"] = data[1]
+        elif t == 0x65:
+            r["dst"] = int.from_bytes(data[1:4], "big")
+        elif t == 0x66:
+            r["src"] = int.from_bytes(data[1:4], "big")
+        if self.listener is not None and hasattr(self.listener, "net_p25"):
+            self.listener.net_p25(r["src"], r["dst"], bytes(data[at:at + 11]), False)
+
+    def send_ldu(self, ldu2: bool, imbe9: list, src: int, dst: int, group: bool = True,
+                 end: bool = False) -> None:
+        """Nine IMBE frames as the nine records of an LDU1 (with the call's IDs) or LDU2."""
+        for k, t in enumerate(LDU2_RECS if ldu2 else LDU1_RECS):
+            b = bytearray(P25_REC[t])
+            at = P25_IMBE_AT[t]
+            b[at:at + 11] = bytes(imbe9[k])[:11]
+            if t == 0x64:
+                b[1], b[2] = (0x00 if group else 0x03), 0x00
+            elif t == 0x65:
+                b[1:4] = (dst & 0xFFFFFF).to_bytes(3, "big")
+            elif t == 0x66:
+                b[1:4] = (src & 0xFFFFFF).to_bytes(3, "big")
+            self._send(bytes(b))
+        if end:
+            self._send(P25_END)
+
+    def send_end(self) -> None:
+        self._send(P25_END)

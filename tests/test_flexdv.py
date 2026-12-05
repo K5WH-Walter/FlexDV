@@ -3077,3 +3077,191 @@ def test_dmr_receive_filter(cfg):
     e2.net_ambe(1234567, 91, [bytes(9)], end=False)
     e2.net_ambe(1234567, 9050, [bytes(9)], end=False)
     assert e2._netq.qsize() == 1
+
+
+# ---- P25 ---------------------------------------------------------------------------------
+class _FakeImbe:
+    """Stands in for the software IMBE vocoder: numbered frames out, frames recorded in."""
+
+    def __init__(self):
+        self.n, self.decoded = 0, []
+
+    @staticmethod
+    def frame(i):
+        return bytes((i & 0xFF, (i * 7) & 0xFF, 0x5A, 0xA5, 1, 2, 3, 4, 5, 6, (i * 13) & 0xFF))
+
+    def encode(self, pcm):
+        self.n += 1
+        return self.frame(self.n)
+
+    def decode(self, v):
+        self.decoded.append(bytes(v))
+        return np.zeros(160, dtype=np.float32)
+
+
+def test_p25_frames_match_mmdvmhost():
+    """HDU, LDU1, LDU2 and TDU bit for bit as MMDVMHost builds them (NAC 293, ID 3214094 -> TG 10200,
+    the same IMBE frame nine times), captured from MMDVMHost's own P25NID/P25Data/P25Audio."""
+    from flexdv.modes import p25lib as P
+    imbe = bytes((0x11 * i + 3) & 0xFF for i in range(11))
+    lc = P.LinkControl(src=3214094, dst=10200)
+    assert P.hdu_frame(0x293, lc).hex().startswith(
+        "5575f5ff77ff29300eced77e00708000000200000000000000000200000000000000000200000000000000000a371800")
+    assert P.ldu_frame(P.DUID_LDU1, 0x293, [imbe] * 9, lc).hex().startswith(
+        "5575f5ff77ff2935567bcb194d0dc694b3d2a4a7a1e65fcdb437d23d5500b1d08c694b3e4a4a7a1e65fcdb437e43d55")
+    assert P.ldu_frame(P.DUID_LDU2, 0x293, [imbe] * 9).hex().startswith(
+        "5575f5ff77ff293abaa4efb09a8ac694b3d2a4a7a1e65fcdb437d23d5500b1d08c694b3e4a4a7a1e65fcdb437e43d55")
+    assert P.tdu_frame(0x293).hex() == "5575f5ff77ff29333a5ddca33b5b80000002"
+
+
+def test_p25_fec_corrects_errors():
+    from flexdv.modes import p25lib as P
+    from flexdv.modes.ysflib import bits_msb
+    rng = np.random.default_rng(5)
+    code = P.rs_encode(list(rng.integers(0, 64, 12)), 24)
+    bad = list(code)
+    for p in rng.choice(24, 6, replace=False):
+        bad[p] ^= int(rng.integers(1, 64))
+    assert P.rs_decode(bad, 12)[0] == code[:12]
+    imbe = [_FakeImbe.frame(i) for i in range(9)]
+    f = bits_msb(P.ldu_frame(P.DUID_LDU1, 0x293, imbe, P.LinkControl(src=1234567, dst=10200)))
+    for k, (a, b) in enumerate(P.IMBE_REGIONS):           # one bit error in every voice frame
+        f[P.positions(a, b)[5 + k]] ^= 1
+    f[P.positions(410, 452)[3]] ^= 1                        # and one in the link control
+    got = P.ldu_decode(f, P.DUID_LDU1)
+    assert got.imbe == imbe and got.lc.src == 1234567 and got.lc.dst == 10200
+    assert P.nid_decode(P.get(f, *P.NID_REGION))[:2] == (0x293, P.DUID_LDU1)
+
+
+def _p25_air(cfg, n):
+    from flexdv.modes.p25 import P25Engine
+    tx = P25Engine(WaveformContext(cfg))
+    tx._enc = tx._dec = _FakeImbe()
+    tx.start_tx()
+    parts = []
+    for _ in range(n):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    return np.concatenate(parts)
+
+
+def _p25_rx(cfg, bb, skip=0, invert=False, noise=0.04):
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes.p25 import P25Engine
+    x = np.interp(np.arange(len(bb)) - 0.3, np.arange(len(bb)), bb) * (-1 if invert else 1)
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=1200.0, amp=0.5)
+    y = np.concatenate([np.zeros(3000, np.float32), np.real(fm.modulate_iq(x)).astype(np.float32),
+                        np.zeros(8000, np.float32)])
+    y = (y + noise * np.random.default_rng(2).standard_normal(len(y))).astype(np.float32)[skip:]
+    rx = P25Engine(WaveformContext(cfg))
+    fake = _FakeImbe()
+    rx._enc = rx._dec = fake
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    return rx, fake.decoded
+
+
+def test_p25_rf_loopback(cfg):
+    cfg.update({"station": {"dmr_id": 3214094}, "p25": {"rf": {"talkgroup": 10200, "nac": 0x293}}})
+    bb = _p25_air(cfg, 90)                                  # 10 LDUs
+    rx, got = _p25_rx(cfg, bb)
+    assert got == [_FakeImbe.frame(i) for i in range(1, 91)]
+    assert rx.diag["headers_ok"] == 1 and rx.diag["ldu"] == 10 and rx.diag["last_nac"] == "293"
+    assert rx.status.last_heard == "3214094" and rx.status.last_heard_dest == "TG 10200"
+    assert rx.status.state == "idle"                        # terminator seen
+
+
+def test_p25_inverted_and_late_entry_and_noise(cfg):
+    cfg.update({"station": {"dmr_id": 3214094}})
+    bb = _p25_air(cfg, 90)
+    rx, got = _p25_rx(cfg, bb, invert=True)
+    assert len(got) == 90 and rx.diag["rx_polarity"] == "inverted"
+    rx, got = _p25_rx(cfg, bb, skip=25000)
+    assert rx.diag["late_entry"] == 1 and len(got) >= 45 and rx.status.last_heard == "3214094"
+    rx, got = _p25_rx(cfg, np.zeros(24000 * 5, np.float32), noise=0.3)
+    assert got == [] and rx.diag["ldu"] == 0
+
+
+def test_p25_network_round_trip(cfg):
+    from flexdv.modes.p25 import P25Engine
+    from flexdv.net.links import P25Reflector
+    cfg.update({"station": {"dmr_id": 3214094}, "p25": {"operation": "network"}})
+    sent = []
+    cli = P25Reflector("K5WH", 10200, "127.0.0.1")
+    cli.state, cli.transport = "linked TG 10200", object()
+    cli._send = sent.append
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    tx = P25Engine(ctx)
+    tx._enc = tx._dec = _FakeImbe()
+    tx.start_tx()
+    for _ in range(20):
+        tx.encode_voice(np.zeros(160, np.float32))
+    tx.end_tx()
+    assert [p[0] for p in sent[:9]] == list(range(0x62, 0x6B)) and sent[9][0] == 0x6B
+    assert len(sent) == 27 + 1 and sent[-1][0] == 0x80
+    assert sent[3][1:4] == (10200).to_bytes(3, "big") and sent[4][1:4] == (3214094).to_bytes(3, "big")
+    assert [len(p) for p in sent[:9]] == [22, 14, 17, 17, 17, 17, 17, 17, 16]
+    rx = P25Engine(WaveformContext(cfg))
+    fake = _FakeImbe()
+    rx._enc = rx._dec = fake
+    rx.ctx.net = _FakeNet(cli)
+    cli.listener = rx
+    for p in sent:
+        cli.handle(p)
+    rx.flush_decoder()
+    assert fake.decoded[:20] == [_FakeImbe.frame(i) for i in range(1, 21)] and len(fake.decoded) == 27
+    assert rx.status.last_heard == "3214094" and rx.status.state == "idle"
+
+
+def test_p25_imbe_vocoder_builds_and_runs(tmp_path, monkeypatch):
+    """The software IMBE vocoder (native/imbe) builds with g++ and passes a tone through."""
+    import shutil
+    if not shutil.which("g++"):
+        return
+    from flexdv.modes import imbelib
+    monkeypatch.setenv("FLEXDV_CONFIG", str(tmp_path / "c.json"))
+    monkeypatch.delenv("LIBIMBE", raising=False)
+    monkeypatch.setattr(imbelib, "_lib", None)
+    monkeypatch.setattr(imbelib, "_candidates", lambda: [tmp_path / "libimbe.so"])
+    e, d = imbelib.Vocoder(), imbelib.Vocoder()
+    t = np.arange(160 * 40) / 8000
+    x = 0.3 * np.sin(2 * np.pi * 500 * t)
+    y = np.concatenate([d.decode(e.encode(x[i * 160:(i + 1) * 160])) for i in range(40)])[1600:]
+    assert len(e.encode(x[:160])) == 11
+    spec = np.abs(np.fft.rfft(y[:4096]))
+    assert abs(np.argmax(spec) * 8000 / 4096 - 500) < 40
+
+
+def test_waveform_registers_p25_and_sets_up_the_slice(cfg):
+    from flexdv.modes.p25 import P25Engine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = P25Engine(ctx)
+        eng._enc = eng._dec = _FakeImbe()
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=P25 tx=1 client_handle=0x1A2B3C4D RF_frequency=145.590000 "
+                     "agc_mode=med agc_threshold=65 in_use=1")
+        await asyncio.sleep(0.3)
+        await wf.stop()
+        return radio
+    radio = asyncio.run(go())
+    assert any("mode=P25" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
+
+
+def test_p25_config_and_page():
+    from flexdv.config import DEFAULTS, validate
+    assert DEFAULTS["modes"]["P25"] and DEFAULTS["p25"]["rf"]["nac"] == 0x293
+    assert validate({"p25": {"rf": {"nac": 0x1000}}}) and not validate({"p25": {"rf": {"nac": 0xF7E}}})
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    for k in ('data-k="p25.rf.nac" data-hex', 'data-k="p25.rf.talkgroup" data-pick="p25-tg"',
+              'data-k="p25.network.reflector" data-pick="refl-p25"', 'id="p25-rows"', '["p25","P25"]'):
+        assert k in page, k

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# FlexDV installer for Raspberry Pi 4/5 (Raspberry Pi OS 64-bit, Bookworm or later)
+# FlexDV installer for Raspberry Pi 4/5 (recommended: Pi 4 with 2 GB or more; Raspberry Pi OS
+# 64-bit, Bookworm or later)
 # or any Debian/Ubuntu machine on the same LAN as the FlexRadio.
 #
 #   curl -fsSL https://raw.githubusercontent.com/K5WH-Walter/FlexDV/main/scripts/install-pi.sh | sudo bash -s -- 192.168.3.82
@@ -52,6 +53,14 @@ if [ ! -f "$PREFIX/lib/libm17.so" ] || [ "$(cat "$PREFIX/lib/.commit" 2>/dev/nul
     rm -rf "$tmp"
 fi
 
+echo "-- building the P25 IMBE vocoder (libimbe)"
+mkdir -p "$PREFIX/lib"
+if ! g++ -O2 -fPIC -shared -w "$PREFIX"/native/imbe/*.cc -o "$PREFIX/lib/libimbe.so.tmp" 2>/tmp/imbe-build.log; then
+    echo "libimbe build failed (P25 voice will try again on first use):"; tail -20 /tmp/imbe-build.log
+else
+    mv "$PREFIX/lib/libimbe.so.tmp" "$PREFIX/lib/libimbe.so"
+fi
+
 echo "-- service account and settings folder"
 id flexdv >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin flexdv
 for g in dialout plugdev; do         # USB AMBE stick (/dev/ttyUSB*): dialout, or plugdev on some Pi images
@@ -80,6 +89,7 @@ Group=flexdv
 WorkingDirectory=$PREFIX
 Environment=PYTHONPATH=$PREFIX
 Environment=LIBM17=$PREFIX/lib/libm17.so
+Environment=LIBIMBE=$PREFIX/lib/libimbe.so
 Environment=FLEXDV_CONFIG=$DATA/flexdv.json
 Environment=PYTHONUNBUFFERED=1
 Environment=SSDR_RADIO_ADDRESS=$RADIO_IP

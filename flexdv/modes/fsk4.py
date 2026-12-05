@@ -49,8 +49,11 @@ class FskDemodulator:
 
     def __init__(self, taps: np.ndarray, sps: int, syncs: dict[int, np.ndarray],
                  payload_syms: int, threshold: float = 0.80, invert: bool = False,
-                 frac: bool = True, dd: bool = True):
+                 frac: bool = True, dd: bool = True, frame_len=None):
+        """frame_len: for protocols whose frames differ in length (P25), a function of the
+        payload symbols (at most payload_syms) giving how many belong to this frame."""
         self.frac, self.dd = frac, dd
+        self.frame_len = frame_len
         self.fir = StreamingFIR(taps)
         self.sps = sps
         self.syncs = syncs                      # word -> 8..24 sync symbols
@@ -147,6 +150,12 @@ class FskDemodulator:
             else:
                 pls = self.buf[idx.astype(int)]
             sym = pol * (pls - off) / (g if abs(g) > 1e-9 else 1.0)
+            n = self.payload
+            if self.frame_len is not None:
+                # this frame's own length, before the refit: what follows a short frame (a P25
+                # terminator) may be silence, which would spoil the gain fitted over it
+                n = max(1, min(self.payload, int(self.frame_len(sym))))
+                sym, pls = sym[:n], pls[:n]
             if self.dd:
                 # decision-directed refit of gain/offset over the whole payload
                 dec = np.clip(2 * np.round((sym + 3) / 2) - 3, -3, 3)
@@ -155,7 +164,7 @@ class FskDemodulator:
                     sym = pol * (pls - off2) / g2
             frames.append(Frame(word, sym.astype(np.float32), rho))
             # the next frame should start exactly one frame later
-            keep = start + self.frame_samples - 2
+            keep = start + (sl + n) * sps - 2
             self.buf = self.buf[keep:]
             self.locked_phase = 2
         return frames

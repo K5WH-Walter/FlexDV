@@ -96,6 +96,7 @@ def _fetch_text(url: str) -> str:
 
 HOSTFILES = ("https://www.pistar.uk/downloads/", "https://hostfiles.refcheck.radio/")
 NXDN_NAMES_URL = "https://www.pistar.uk/nxdn_reflectors.php"
+P25_NAMES_URL = "https://www.pistar.uk/p25_reflectors.php"
 
 
 def _hostfile(*names: str) -> list[str]:
@@ -177,6 +178,7 @@ def parse_m17_hosts(text) -> list[dict]:
 REFLECTOR_KEYS = {"dstar": ("dstar_xrf", "dstar_xlx"),
                   # what a repeater or hotspot can link to by URCALL (REF and DCS too)
                   "dstar_link": ("dstar_ref", "dstar_xrf", "dstar_dcs", "dstar_xlx"), "ysf": ("ysf_hosts",), "nxdn": ("nxdn_hosts",),
+                  "p25": ("p25_hosts",),
                   "m17": ("m17_hosts",)}
 
 
@@ -223,6 +225,8 @@ class Lists:
         "m17_hosts": (_hostfile("M17_Hosts.txt", "M17Hosts.txt"), parse_m17_hosts),
         # NXDN_Hosts.txt has numbers only: the names come from Pi-Star's NXDN reflector page
         "nxdn_names": ([NXDN_NAMES_URL], parse_nxdn_names),
+        "p25_hosts": (_hostfile("P25_Hosts.txt", "P25Hosts.txt"), parse_nxdn_hosts),     # same "tg host port"
+        "p25_names": ([P25_NAMES_URL], parse_nxdn_names),
     }
 
     def __init__(self, cache_path: Path | None = None, fetch=_fetch_json, autostart: bool = True,
@@ -361,8 +365,8 @@ class Lists:
             got, src, w = self.get(key)
             srcs.append(src)
             when = max(when, w)
-            if key == "nxdn_hosts":
-                names = {n["tg"]: n["desc"] for n in self.get("nxdn_names")[0] if n.get("desc")}
+            if key in ("nxdn_hosts", "p25_hosts"):
+                names = {n["tg"]: n["desc"] for n in self.get(key.replace("hosts", "names"))[0] if n.get("desc")}
                 got = [dict(r, desc=names[r["tg"]]) if r.get("tg") in names else r for r in got]
             for r in got:
                 if r["name"].upper() not in seen:
@@ -387,8 +391,8 @@ class Lists:
             for r in self.get(key)[0]:
                 n = r["name"].upper()
                 if n == want or norm(n) == norm(want) or (mode == "ysf" and str(r.get("id", "")) == want) or \
-                        (mode == "nxdn" and digits and str(r.get("tg")) == digits and want.startswith("TG")) or \
-                        (mode == "nxdn" and want.isdigit() and str(r.get("tg")) == want):
+                        (mode in ("nxdn", "p25") and digits and str(r.get("tg")) == digits and want.startswith("TG")) or \
+                        (mode in ("nxdn", "p25") and want.isdigit() and str(r.get("tg")) == want):
                     return r
         for r in own or []:                     # a table row without a host: last resort
             if str(r.get("name", "")).upper() == want:

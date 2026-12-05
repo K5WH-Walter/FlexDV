@@ -5,7 +5,7 @@ import asyncio
 import logging
 
 from .brandmeister import Brandmeister
-from .links import DExtraReflector, NxdnReflector, YsfReflector
+from .links import DExtraReflector, NxdnReflector, P25Reflector, YsfReflector
 from .m17_reflector import M17Reflector
 
 log = logging.getLogger("flexdv.net")
@@ -81,6 +81,9 @@ class NetworkManager:
         if mode == "YSF":
             r = self._reflector("ysf", c.get("ysf", "network", "reflector"))
             return YsfReflector(cs, r.get("host", ""), int(r.get("port", 42000)))
+        if mode == "P25":
+            r = self._reflector("p25", c.get("p25", "network", "reflector"))
+            return P25Reflector(cs, int(r.get("tg", 10200)), r.get("host", ""), int(r.get("port", 41000)))
         if mode == "NXDN":
             r = self._reflector("nxdn", c.get("nxdn", "network", "reflector"))
             return NxdnReflector(cs, int(r.get("tg", 65000)), r.get("host", ""), int(r.get("port", 41400)))

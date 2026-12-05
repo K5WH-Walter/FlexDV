@@ -10,20 +10,26 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && cmake -B build -DBUILD_STATIC_LIB=OFF -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
  && cmake --build build -j"$(nproc)" && cp -L build/libm17.so /libm17.so
 
+FROM debian:bookworm-slim AS libimbe
+RUN apt-get update && apt-get install -y --no-install-recommends g++ libc6-dev
+COPY native/imbe /src
+RUN g++ -O2 -fPIC -shared -w /src/*.cc -o /libimbe.so
+
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends libcodec2-1.0 \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "numpy>=1.26,<3" "pyserial>=3.5"
 COPY --from=libm17 /libm17.so /usr/local/lib/libm17.so
+COPY --from=libimbe /libimbe.so /usr/local/lib/libimbe.so
 COPY flexdv /app/flexdv
-ENV PYTHONPATH=/app LIBM17=/usr/local/lib/libm17.so FLEXDV_CONFIG=/data/flexdv.json PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app LIBM17=/usr/local/lib/libm17.so LIBIMBE=/usr/local/lib/libimbe.so FLEXDV_CONFIG=/data/flexdv.json PYTHONUNBUFFERED=1
 VOLUME /data
 EXPOSE 8017/tcp
 EXPOSE 2460/udp
 
 LABEL com.flexradio.waveform.name=flexdv
 LABEL org.opencontainers.image.title="FlexDV" \
-      org.opencontainers.image.description="DMR, D-STAR, YSF, NXDN and M17 waveform for FlexRadio" \
+      org.opencontainers.image.description="DMR, D-STAR, YSF, NXDN, P25 and M17 waveform for FlexRadio" \
       org.opencontainers.image.licenses="GPL-2.0-or-later"
 
 ENTRYPOINT ["python", "-m", "flexdv"]

@@ -57,7 +57,7 @@ DEFAULTS: dict[str, Any] = {
         "relay_udp_port": 2460,
     },
     "modes": {
-        "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "M17": True,
+        "DMR": True, "DSTR": True, "YSF": True, "NXDN": True, "P25": True, "M17": True,
     },
     "dmr": {
         "operation": "rf",         # rf | network
@@ -163,6 +163,25 @@ DEFAULTS: dict[str, Any] = {
         ],
         "network": {"reflector": "TG 65000 World"},
     },
+    "p25": {
+        "operation": "rf",
+        "rf": {"nac": 0x293, "talkgroup": 10200, "access": "simplex", "repeater_offset_khz": 0,
+               "p25_id": 0,             # your P25 unit ID (0 = use the DMR ID on the Station tab)
+               "offset_hz": 5000, "dial_is_channel": True,
+               "tx_level_db": 0.0,      # deviation trim (0 dB = +-1800 Hz outer symbols)
+               "tx_polarity": "auto",   # auto (match the last station heard) | normal | inverted
+               "learned_inverted": False,
+               "follow_heard": True,    # transmit with the NAC of the last station heard
+               "learned_nac": None,
+               "rx_tg_only": False,     # play only the talkgroup chosen (else every talkgroup heard)
+               "hear_gateway": True,    # ...and always TG 9999: the repeater's gateway announcements
+               "preamble_ms": 400},
+        "mic_gain_db": 0.0,             # mic level into the IMBE vocoder (software)
+        "reflectors": [
+            {"name": "TG 10200 North America", "tg": 10200, "host": "", "port": 41000},
+        ],
+        "network": {"reflector": "TG 10200"},
+    },
     "m17": {
         "operation": "rf",
         "rf": {
@@ -229,7 +248,7 @@ class Config:
             if m.endswith("master.brandmeister.network") and m.split(".")[0].isdigit():
                 net["master"] = m.split(".")[0]       # v0.7 and earlier saved the host name
             net.pop("masters", None)
-            for mode in ("dstar", "ysf", "nxdn", "m17"):
+            for mode in ("dstar", "ysf", "nxdn", "p25", "m17"):
                 # before v0.12.1 a repeater offset alone meant repeater use
                 srf = saved.get(mode, {}).get("rf", {}) if isinstance(saved.get(mode), dict) else {}
                 if "access" not in srf and float(srf.get("repeater_offset_khz", 0) or 0):
@@ -308,7 +327,7 @@ def validate(c: dict) -> list[str]:
         errs.append("DMR ID must be 7 digits.")
     if "dmr_ssid" in st and not (0 <= int(st["dmr_ssid"]) <= 99):
         errs.append("DMR hotspot SSID must be 0-99.")
-    for mode in ("dmr", "dstar", "ysf", "nxdn", "m17"):
+    for mode in ("dmr", "dstar", "ysf", "nxdn", "p25", "m17"):
         op = c.get(mode, {}).get("operation")
         if op is not None and op not in OPERATIONS:
             errs.append(f"{mode}: operation must be one of {OPERATIONS}.")
@@ -331,13 +350,16 @@ def validate(c: dict) -> list[str]:
     if "network" in net and net["network"] not in ("brandmeister", "tgif"):
         errs.append("DMR network must be Brandmeister or TGIF.")
     for mode, ok in (("dstar", ("simplex", "duplex", "split")), ("ysf", ("simplex", "duplex")),
-                     ("nxdn", ("simplex", "duplex")), ("m17", ("simplex", "duplex"))):
+                     ("nxdn", ("simplex", "duplex")), ("p25", ("simplex", "duplex")), ("m17", ("simplex", "duplex"))):
         a = c.get(mode, {}).get("rf", {}).get("access")
         if a is not None and a not in ok:
             errs.append(f"{mode}: access must be one of {ok}.")
     m = c.get("m17", {}).get("rf", {})
     if "can" in m and not (0 <= int(m["can"]) <= 15):
         errs.append("M17 CAN must be 0-15.")
+    p = c.get("p25", {}).get("rf", {})
+    if "nac" in p and not (0 <= int(p["nac"]) <= 0xFFF):
+        errs.append("P25 NAC must be 000-FFF (hex).")
     n = c.get("nxdn", {}).get("rf", {})
     if "ran" in n and not (0 <= int(n["ran"]) <= 63):
         errs.append("NXDN RAN must be 0-63.")

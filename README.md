@@ -1,6 +1,6 @@
 # FlexDV: multi-mode digital voice waveform for FlexRadio
 
-FlexDV adds **DMR, D-STAR, System Fusion (YSF), NXDN and M17** as SmartSDR modes on
+FlexDV adds **DMR, D-STAR, System Fusion (YSF), NXDN, P25 and M17** as SmartSDR modes on
 FLEX-8000 and Aurora radios. It's built for VHF/UHF through transverters such as the
 Q5 Signal units. You talk on the Flex's own mic and listen on its own speaker. There
 is no PC sound card or DAX in the path.
@@ -15,7 +15,7 @@ Each mode works one of two ways, chosen on the configuration page:
 A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - DMR talkgroups, Brandmeister master, and hotspot security password
 - D-STAR repeater, URCALL, reflectors, and modules
-- YSF and NXDN reflectors
+- YSF, NXDN and P25 reflectors
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
 
@@ -94,8 +94,11 @@ modes, and the radio can't send it DAX IQ. On a Pi on the same LAN, receive goes
 through DAX IQ and transmit through the waveform. FreeDV supports FLEX-6000 radios
 the same way.
 
-1. Raspberry Pi 4 or 5 with **Raspberry Pi OS 64-bit (Bookworm or later)**, wired
-   Ethernet to the same network as the radio.
+1. **Recommended hardware: Raspberry Pi 4 with 2 GB or more** (a Pi 5 works too), with
+   **Raspberry Pi OS 64-bit (Bookworm or later)**, on wired Ethernet to the same network
+   as the radio. A Pi 3B should manage one mode at a time, with less headroom (P25 voice
+   and M17's Codec2 run in software on the Pi); Wi-Fi is not recommended, as late audio
+   packets leave gaps in what you transmit.
 2. In SmartSDR, **uninstall the FlexDV waveform from the radio** (Tools → Waveforms),
    so only one copy registers the modes.
 3. On the Pi, with your radio's IP address:
@@ -176,6 +179,13 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
 - **NXDN**: done for RF 4800 / 6.25 kHz (v0.6.0). `modes/nxdnlib.py` (LICH, SACCH, FACCH1,
   VCH with Golay + PRNG, scrambler; checked byte-for-byte against compiled MMDVMHost),
   `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network: NXDN reflectors, receive and transmit.
+- **P25** Phase 1 (v0.17.0): `modes/p25lib.py` (sync, NID with BCH, status symbols, header
+  with RS(36,20,17) + Golay(18,6,8), LDU1/LDU2 link control with RS(24,12,13)/(24,16,9) +
+  Hamming(10,6,3), IMBE with Golay(23,12) + Hamming(15,11) + PRN; checked bit for bit
+  against compiled MMDVMHost), `modes/p25.py` (C4FM 4800 sym/s, raised cosine 0.2, boxcar
+  receive). Voice is the IMBE vocoder in software (`native/imbe`, Pavel Yazev's fixed-point
+  implementation, GPL-3.0-or-later): AMBE-3000 sticks don't do P25 Phase 1 full rate.
+  Network: P25 reflectors, receive and transmit.
 - **D-STAR REF (DPlus) and DCS** network protocols.
 
 - **Heard tab** (v0.10.0): every station received, in every mode, RF and network, with
@@ -198,15 +208,17 @@ flexdv/flex/      SmartSDR TCP API + VITA-49 audio
 flexdv/waveform.py  mode registration, slice/PTT tracking, audio routing
 flexdv/modes/     M17 (libm17 + Codec2), AMBE modes, 4FSK modem
 flexdv/ambe/      DVSI AMBE-3000 driver (USB serial or AMBEserver UDP)
-flexdv/net/       Brandmeister, M17, DExtra, YSF, NXDN network clients
+flexdv/net/       Brandmeister, M17, DExtra, YSF, NXDN, P25 network clients
+native/imbe/      P25 IMBE vocoder (C++, built by the installer or on first use)
 flexdv/web/       configuration page + JSON API
 tests/            mock radio, fake AMBEserver/master/reflector, M17 loopback
 ```
 
 ## License
 
-GPL-2.0-or-later. Links the M17 reference library (libm17, GPL-2.0-or-later) and
-libcodec2 (LGPL-2.1). The radio-side protocol follows FlexRadio's published waveform
+GPL-2.0-or-later. Links the M17 reference library (libm17, GPL-2.0-or-later),
+libcodec2 (LGPL-2.1) and the P25 IMBE vocoder (native/imbe, GPL-3.0-or-later; the
+combined program is therefore distributed under GPL-3.0-or-later). The radio-side protocol follows FlexRadio's published waveform
 examples and the FreeDV FlexRadio integration.
 
 73 de K5WH. Support on the 24/7 Zoom channel: http://www.k5wh.net/zoom

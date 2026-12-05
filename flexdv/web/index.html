@@ -134,7 +134,7 @@
   <div class="card">
     <div class="row" style="justify-content:space-between"><h2>Stations heard</h2>
       <button class="btn small" type="button" id="heard-clear">clear list</button></div>
-    <p class="hint">All modes, RF and network. Names and locations come from the RadioID user database below (DMR and NXDN by ID; D-STAR, Fusion and M17 by callsign).</p>
+    <p class="hint">All modes, RF and network. Names and locations come from the RadioID user database below (DMR, NXDN and P25 by ID; D-STAR, Fusion and M17 by callsign).</p>
     <div style="overflow-x:auto"><table id="heard-table"><thead><tr><th>Time</th><th>Mode</th><th>Callsign</th><th>Name</th><th>Location</th><th>ID</th><th>To</th><th>Via</th><th>Sec</th></tr></thead><tbody></tbody></table></div>
   </div>
   <div class="card">
@@ -321,6 +321,38 @@
   </div>
 </section>
 
+<section id="p25">
+  <div class="card">
+    <h2>P25</h2>
+    <p class="hint">P25 Phase 1 (C4FM, 12.5 kHz). Voice is IMBE, done in software on this computer: AMBE sticks don't do P25 Phase 1.</p>
+    <div class="seg" data-op="p25"></div>
+    <div data-show="p25:rf">
+      <div class="grid">
+        <label title="Your P25 unit ID. 0 uses your DMR ID from the Station tab (the usual choice on the ham P25 networks).">P25 ID<input data-k="p25.rf.p25_id" type="number" min="0" max="16777215"></label>
+        <label title="Network Access Code, 3 hex digits (293 is the common default). With Follow station heard, the NAC of the last station received is used.">NAC (hex)<input data-k="p25.rf.nac" data-hex maxlength="3" autocomplete="off"></label>
+        <label title="Transmit with the NAC of the last P25 station heard, so a repeater or radio with a NAC set accepts you.">Follow station heard<select data-k="p25.rf.follow_heard"><option value="true">Yes</option><option value="false">No</option></select></label>
+        <label title="Through a hotspot or repeater this picks the P25 reflector talkgroup (from the published list). Choose Other to type any talkgroup.">Talkgroup<input data-k="p25.rf.talkgroup" data-pick="p25-tg" type="number" min="0" max="65535"></label>
+        <label title="All: play every P25 call heard. Talkgroup only: play only calls to the Talkgroup chosen (in network operation, the reflector's).">Receive<select data-k="p25.rf.rx_tg_only"><option value="false">All talkgroups</option><option value="true">Talkgroup chosen only</option></select></label>
+        <label title="Always play TG 9999, the talkgroup a repeater's P25Gateway speaks its announcements on, whatever talkgroup is chosen. Matters when Receive is set to the talkgroup only.">Hear repeater announcements (TG 9999)<select data-k="p25.rf.hear_gateway"><option value="true">On</option><option value="false">Off</option></select></label>
+        <label title="Simplex: transmit on the receive frequency. Duplex: transmit on receive + the repeater offset; the slice moves to the input only while you transmit.">Access<select data-k="p25.rf.access"><option value="simplex">Simplex (direct)</option><option value="duplex">Duplex (repeater)</option></select></label>
+        <label title="Where FlexDV places this mode's signal inside the radio's audio passband (normally 5000). The transmit and receive offsets follow it. Takes effect when the mode is selected again.">Signal tone (Hz)<input data-k="p25.rf.offset_hz" type="number" step="100" min="2000" max="8000"></label>
+        <label data-dup="p25" title="Transmit frequency = receive + this (e.g. 5000 on 70 cm, -600 or 600 on 2 m).">Repeater offset (kHz)<input data-k="p25.rf.repeater_offset_khz" type="number" step="5"></label>
+        <label title="Radios and modems differ on polarity. Auto copies the last P25 station received (normal until one is heard).">TX polarity<select data-k="p25.rf.tx_polarity"><option value="auto">Auto (match last heard)</option><option value="normal">Normal</option><option value="inverted">Inverted</option></select></label>
+        <label title="Deviation trim. 0 dB = 1800 Hz on the outer symbols.">TX level (dB)<input data-k="p25.rf.tx_level_db" type="number" step="0.5"></label>
+        <label title="Microphone level into the vocoder. The log shows your mic level after each transmission.">Mic level (dB)<input data-k="p25.mic_gain_db" type="number" step="1" min="-30" max="12"></label>
+      </div>
+    </div>
+    <div data-show="p25:network">
+      <div class="grid"><label title="Pick from your own table (listed first) or the published list, or choose Other to type a reflector by name.">Reflector<input data-k="p25.network.reflector" data-pick="refl-p25" type="text" autocomplete="off"><small id="refl-p25-info"></small></label></div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>P25 reflectors</h2>
+    <table><thead><tr><th>Name</th><th>TG</th><th>Host / IP</th><th>Port</th><th></th></tr></thead><tbody id="p25-rows"></tbody></table>
+    <button class="btn small" data-add="p25" type="button">+ add reflector</button>
+  </div>
+</section>
+
 <section id="m17">
   <div class="card">
     <h2>M17</h2>
@@ -436,8 +468,8 @@
 
 <script>
 const TABS = [["status","Status"],["heard","Heard"],["station","Station"],["dmr","DMR"],["dstar","D-STAR"],["ysf","Fusion"],
-              ["nxdn","NXDN"],["m17","M17"],["ambe","AMBE & Radio"],["diag","Diagnostics"]];
-const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", M17:"m17"};
+              ["nxdn","NXDN"],["p25","P25"],["m17","M17"],["ambe","AMBE & Radio"],["diag","Diagnostics"]];
+const MODE_KEY = {DMR:"dmr", DSTR:"dstar", YSF:"ysf", NXDN:"nxdn", P25:"p25", M17:"m17"};
 let cfg = null, dirty = false, loaded = null;
 // Only what was changed on this page is saved.  Sending the whole page wrote back stale
 // values FlexDV keeps itself (learned colour code, timing search...): K5WH's repeater
@@ -506,8 +538,11 @@ function bindInputs() {
     if (inp.hasAttribute("data-letters") && !inp.options.length)
       "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach(c => inp.append(el("option", {value: c, text: c})));
     if (inp.id === "bm-masters" || inp.id === "tgif-servers") fillServers(inp);
-    const v = get(cfg, k); inp.value = v === undefined ? "" : String(v);
+    const v = get(cfg, k);
+    inp.value = v === undefined ? "" : (inp.hasAttribute("data-hex") ? Number(v).toString(16).toUpperCase().padStart(3, "0") : String(v));
     inp.onchange = () => { let val = inp.value;
+      if (inp.hasAttribute("data-hex")) { const n = parseInt(String(val).trim(), 16); val = isNaN(n) ? 0x293 : n & 0xFFF;
+        inp.value = val.toString(16).toUpperCase().padStart(3, "0"); }
       if (inp.type === "number") val = val === "" ? 0 : Number(val);
       if (val === "true" || val === "false") val = val === "true";
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
@@ -543,6 +578,7 @@ function render() {
   tableRows("dstar-rows", cfg.dstar.reflectors, [["name"],["module"],["host"],["port","number"],["protocol",null,["dextra","dplus","dcs"]]], render);
   tableRows("ysf-rows", cfg.ysf.reflectors, [["name"],["host"],["port","number"]], render);
   tableRows("nxdn-rows", cfg.nxdn.reflectors, [["name"],["tg","number"],["host"],["port","number"]], render);
+  tableRows("p25-rows", cfg.p25.reflectors, [["name"],["tg","number"],["host"],["port","number"]], render);
   tableRows("m17-rows", cfg.m17.reflectors, [["name"],["module"],["host"],["port","number"]], render);
   const q = $("#dmr-quick"); q.innerHTML = "";
   const tgTarget = cfg.dmr.operation === "network" ? cfg.dmr.network : cfg.dmr.rf;
@@ -570,7 +606,7 @@ function render() {
 $("#tg-add").onclick = () => { cfg.dmr.talkgroups.push({id: 0, name: ""}); touch(); render(); };
 $$("[data-add]").forEach(b => b.onclick = () => { const m = b.dataset.add;
   const blank = {dstar: {name: "", module: "A", host: "", port: 30001, protocol: "dextra"}, ysf: {name: "", host: "", port: 42000},
-                 nxdn: {name: "", tg: 0, host: "", port: 41400}, m17: {name: "", module: "A", host: "", port: 17000}}[m];
+                 nxdn: {name: "", tg: 0, host: "", port: 41400}, p25: {name: "", tg: 0, host: "", port: 41000}, m17: {name: "", module: "A", host: "", port: 17000}}[m];
   cfg[m].reflectors.push(blank); touch(); render(); });
 $$("[data-pw]").forEach(b => b.onclick = () => { const p = $("#" + b.dataset.pw); p.type = p.type === "password" ? "text" : "password"; });
 $("#bm-pw").oninput = touch;
@@ -596,11 +632,11 @@ function findRefl(mode, name) {
   const norm = x => String(x).toUpperCase().replace(/[^A-Z0-9]/g, "");
   const dig = want.replace(/[^0-9]/g, "");
   return L.reflectors.find(r => r.name.toUpperCase() === want || norm(r.name) === norm(want) ||
-    (mode === "ysf" && String(r.id) === want) || (mode === "nxdn" && dig && String(r.tg) === dig)) || null;
+    (mode === "ysf" && String(r.id) === want) || ((mode === "nxdn" || mode === "p25") && dig && String(r.tg) === dig)) || null;
 }
 function showRefl() {
   loadRefl("dstar_link");
-  ["dstar", "ysf", "nxdn", "m17"].forEach(mode => {
+  ["dstar", "ysf", "nxdn", "p25", "m17"].forEach(mode => {
     loadRefl(mode);
     const info = $("#refl-" + mode + "-info"), L = reflLists[mode];
     if (!info) return;
@@ -780,6 +816,12 @@ function fillPicks() {
       for (let i = 1; i < 100; i++) items.push([i, String(i)]);
       fillPick(inp, [["", items]], "dgid", null);
     }
+    else if (kind === "p25-tg") { const L = reflLists.p25;
+      const own = cfg.p25.reflectors.filter(r => r.tg).map(r => [r.tg, `${r.tg}  ${r.name || ""}`]);
+      const tgs = L ? L.reflectors.filter(r => r.tg && !r.own).map(r => [r.tg, `${r.tg}${r.desc ? "  " + r.desc : ""}`]) : [];
+      fillPick(inp, [["Your table", own], [L ? `P25 reflector talkgroups (${tgs.length})` : "", tgs]],
+               `p25:${tgs.length}:${JSON.stringify(own)}`, "Other: type a talkgroup...");
+    }
     else if (kind === "nxdn-tg") { const L = reflLists.nxdn;
       const own = cfg.nxdn.reflectors.filter(r => r.tg).map(r => [r.tg, `${r.tg}  ${r.name || ""}`]);
       const tgs = L ? L.reflectors.filter(r => r.tg && !r.own).map(r => [r.tg, `${r.tg}${r.desc ? "  " + r.desc : ""}`]) : [];
@@ -905,7 +947,7 @@ $("#raw-go").onclick = async () => { $("#raw-state").textContent = "recording 3 
   if (r.ok) { $("#raw-state").textContent = `${r.packets} packets, sequence gaps ${r.seq_gaps}`; $("#raw-dl").style.display = ""; loadLog(); }
   else $("#raw-state").textContent = r.error || "failed"; };
 // ---- stations heard ----
-const MODE_NAME = {DMR: "DMR", DSTR: "D-STAR", YSF: "Fusion", NXDN: "NXDN", M17: "M17"};
+const MODE_NAME = {DMR: "DMR", DSTR: "D-STAR", YSF: "Fusion", NXDN: "NXDN", P25: "P25", M17: "M17"};
 function hhmm(t) { return new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}); }
 function rxCard(e) {
   const meta = el("div", {class: "meta"}, el("span", {text: MODE_NAME[e.mode] || e.mode}), el("span", {text: e.via}));

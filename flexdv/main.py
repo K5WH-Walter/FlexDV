@@ -146,6 +146,8 @@ class App:
         except OSError as e:          # libm17 / libcodec2 missing
             log.error("M17 disabled: %s", e)
         engines += [cls(self.ctx) for cls in AMBE_ENGINES]
+        from .modes.p25 import P25Engine         # IMBE in software: no stick, no libm17
+        engines.append(P25Engine(self.ctx))
         return engines
 
     async def config_saved(self) -> None:
