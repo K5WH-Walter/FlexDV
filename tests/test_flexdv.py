@@ -2728,3 +2728,16 @@ def test_transmit_head_start_is_sent_once(cfg):
         return got
     got = asyncio.run(go())
     assert 30 + 18 <= got <= 30 + 20          # 100 ms = 19 packets of 128 samples, once
+
+
+def test_received_frequency_offset_is_measured(cfg, caplog):
+    import logging
+    e = M17Engine(WaveformContext(cfg))
+    k = e.fm.k
+    e.status.state = "rx"
+    for _ in range(30):
+        e._track_offset(np.full(1000, 1500.0 / k, np.float32) + 0.05 * np.random.default_rng(1).standard_normal(1000))
+    e.status.state = "idle"
+    with caplog.at_level(logging.INFO):
+        e._track_offset(np.zeros(10, np.float32))
+    assert abs(e.diag["rx_offset_hz"] - 1500) < 30 and "off frequency" in caplog.text

@@ -278,6 +278,29 @@ class ModeEngine:
         """Hook: turn modem baseband into what the underlying radio mode needs."""
         return baseband
 
+    def _track_offset(self, disc: np.ndarray) -> None:
+        """How far off frequency received stations are, in Hz (the discriminator's average
+        during an over).  The repeater's own transmitter is accurate, so its offset is our
+        frequency error - and the transverter shares it on transmit.  K5WH: the repeater
+        hears the Flex weak and broken in every mode while radios on frequency are clean."""
+        fm = getattr(self, "fm", None)
+        if fm is None or not len(disc):
+            return
+        st = self.status.state
+        acc = self.__dict__.setdefault("_off_acc", [0.0, 0])
+        if st == "rx":
+            acc[0] += float(np.sum(disc)) * fm.k
+            acc[1] += len(disc)
+        elif acc[1] > 24000:                    # at least 1 s of a received over
+            hz = acc[0] / acc[1]
+            self.diag["rx_offset_hz"] = round(hz)
+            log.info("%s received station %+.0f Hz off frequency%s", self.short, hz,
+                     " - our transmit is probably off by the same amount (transverter oscillator?)"
+                     if abs(hz) > 300 else "")
+            acc[0], acc[1] = 0.0, 0
+        else:
+            acc[0], acc[1] = 0.0, 0
+
     def shape_rx(self, audio: np.ndarray) -> np.ndarray:
         """Hook: turn the radio's audio into discriminator-style baseband."""
         return audio
@@ -329,7 +352,9 @@ class ModeEngine:
                             self.capture.append(disc.copy())
                         self.demodulate(disc)
                     else:
-                        self.demodulate(self.shape_rx(rx))
+                        disc = self.shape_rx(rx)
+                        self._track_offset(disc)
+                        self.demodulate(disc)
             except queue.Empty:
                 pass
             except Exception:
