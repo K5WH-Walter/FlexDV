@@ -248,6 +248,26 @@ class DmrEngine(AmbeEngine):
         return {"rf_tx": True, "rf_rx": True, "net_tx": True, "net_rx": True}
 
     # ---- identities -------------------------------------------------------------------
+    _muted = False
+
+    def _hear(self, dst: int, group: bool) -> bool:
+        """Receive filter: every call, or only the talkgroup chosen (plus private calls to
+        your own ID when 'hear private calls' is on)."""
+        if not self._rf("rx_tg_only", False):
+            return True
+        if not group:
+            return bool(self._rf("hear_private", True)) and dst == self._my_id()
+        key = "network" if self.network_mode else "rf"
+        try:
+            return dst == int(self.ctx.config.get("dmr", key, "talkgroup", default=0) or 0)
+        except (TypeError, ValueError):
+            return True
+
+    def net_hear(self, src: int, dst: int) -> bool:
+        # the Homebrew protocol's flags say group or private; the network sends us the
+        # talkgroups we follow, and private calls are addressed to our own ID
+        return self._hear(dst, dst != self._my_id())
+
     def _my_id(self) -> int:
         try:
             return int(self.ctx.config.get("station", "dmr_id", default=0) or 0) & 0xFFFFFF
@@ -825,6 +845,8 @@ class DmrEngine(AmbeEngine):
         self._bad_run = 0
         self.diag["voice_bursts"] += 1
         self._over_bursts += 1
+        if self._muted:
+            return
         for a in D.voice_ambe(bits):
             self._queue_decode(a)
 
@@ -837,8 +859,10 @@ class DmrEngine(AmbeEngine):
 
     def _show(self, lc: D.LC, how: str) -> None:
         kind = "TG" if lc.group else "private"
+        self._muted = not self._hear(lc.dst, lc.group)
         self.heard(str(lc.src), f"{kind} {lc.dst}")
-        log.info("DMR %s: ID %d -> %s %d", how, lc.src, kind, lc.dst)
+        log.info("DMR %s: ID %d -> %s %d%s", how, lc.src, kind, lc.dst,
+                 " (not played: Receive is set to the talkgroup chosen only)" if self._muted else "")
 
     def _start_over(self, lc: D.LC | None, cc: int | None) -> None:
         self.status.state = "rx"
@@ -848,6 +872,7 @@ class DmrEngine(AmbeEngine):
         self._emb_frags = []
         self._bad_run = 0
         self._over_bursts = 0
+        self._muted = False                 # until the call's LC says otherwise
         self._last_good = time.monotonic()
         if self._pol is not None:
             self._pol_time = time.monotonic()

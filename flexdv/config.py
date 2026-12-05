@@ -78,6 +78,8 @@ DEFAULTS: dict[str, Any] = {
             "learned_inverted": False,
             "follow_heard": True,  # transmit with the colour code / TG / call type of the last station heard
             "tx_radio_timestamps": False,  # repeater: reply with the radio's own packet timestamps (experiment)
+            "rx_tg_only": False,   # play only the talkgroup chosen (RF and network); else every call heard
+            "hear_private": True,  # ...and always private calls to your own DMR ID
             "learned_cc": None, "learned_tg": None, "learned_private": False,
             "preamble_ms": 200,
         },

@@ -70,6 +70,8 @@ class AmbeEngine(ModeEngine):
     def net_ambe(self, src: int, dst: int, frames: list[bytes], end: bool) -> None:
         if not self.network_mode or self.transmitting:
             return
+        if not end and not self.net_hear(src, dst):
+            return
         if end:
             self.status.state = "idle"
             return
@@ -81,6 +83,10 @@ class AmbeEngine(ModeEngine):
                 self._netq.put_nowait(f)
             except queue.Full:
                 pass
+
+    def net_hear(self, src: int, dst: int) -> bool:
+        """Receive filter for network calls (DMR: talkgroup chosen only)."""
+        return True
 
     def background(self) -> bool:
         try:

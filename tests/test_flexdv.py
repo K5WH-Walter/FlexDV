@@ -3048,3 +3048,32 @@ def test_nxdn_receive_filter_keeps_repeater_announcements(cfg):
     assert over(9999) == 0
     cfg.update({"nxdn": {"rf": {"rx_tg_only": False}}})
     assert over(31665) == 4
+
+
+def test_dmr_receive_filter(cfg):
+    """K5WH: Receive 'all talkgroups' or 'talkgroup chosen only' for DMR as for NXDN, with
+    private calls to your own ID still heard."""
+    from flexdv.modes import dmrlib as D
+    from flexdv.modes.dmr import DmrEngine
+    cfg.update({"station": {"dmr_id": 3214094},
+                "dmr": {"rf": {"talkgroup": 3100, "rx_tg_only": True, "hear_private": True},
+                        "network": {"talkgroup": 9050}}})
+    e = DmrEngine(WaveformContext(cfg))
+    played = []
+    e._queue_decode = played.append
+
+    def rf_over(dst, group=True):
+        played.clear()
+        e._start_over(D.LC(src=1234567, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE), 1)
+        e._voice(np.zeros(264, dtype=np.uint8))
+        return len(played)
+    assert rf_over(3100) == 3 and rf_over(91) == 0 and rf_over(3214094, group=False) == 3
+    cfg.update({"dmr": {"rf": {"hear_private": False}}})
+    assert rf_over(3214094, group=False) == 0
+    cfg.update({"dmr": {"rf": {"rx_tg_only": False}}})
+    assert rf_over(91) == 3
+    cfg.update({"dmr": {"operation": "network", "rf": {"rx_tg_only": True}}})
+    e2 = DmrEngine(WaveformContext(cfg))
+    e2.net_ambe(1234567, 91, [bytes(9)], end=False)
+    e2.net_ambe(1234567, 9050, [bytes(9)], end=False)
+    assert e2._netq.qsize() == 1
