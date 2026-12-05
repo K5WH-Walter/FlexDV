@@ -3265,3 +3265,37 @@ def test_p25_config_and_page():
     for k in ('data-k="p25.rf.nac" data-hex', 'data-k="p25.rf.talkgroup" data-pick="p25-tg"',
               'data-k="p25.network.reflector" data-pick="refl-p25"', 'id="p25-rows"', '["p25","P25"]'):
         assert k in page, k
+
+
+def test_switching_rf_to_network_on_the_page_links_at_save(cfg):
+    """K5WH: P25 selected in RF operation, then set to Network and saved: nothing linked
+    ('not linked (not started)') until the mode was selected again."""
+    from flexdv.net.manager import NetworkManager
+
+    class Cli:
+        listener, state = None, "linking"
+
+        async def start(self): self.state = "linked"
+
+        async def stop(self): self.state = "stopped"
+
+    class Eng:
+        network_mode = False
+
+    async def go():
+        mgr = NetworkManager(WaveformContext(cfg))
+        mgr._build = lambda mode: Cli()
+        eng = Eng()
+        mgr.mode_selected("P25", eng)
+        await asyncio.sleep(0.05)
+        assert mgr.active is None
+        eng.network_mode = True                     # the page saves Network
+        await mgr.reconnect()
+        await asyncio.sleep(0.05)
+        assert mgr.active_mode == "P25" and mgr.active.state == "linked"
+        mgr.deselect()                              # slice leaves FlexDV's modes
+        await asyncio.sleep(0.05)
+        assert mgr.active is None
+        await mgr.reconnect()
+        assert mgr.active is None
+    asyncio.run(go())

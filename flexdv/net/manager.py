@@ -33,12 +33,28 @@ class NetworkManager:
     def client(self, mode: str):
         return self.active if self.active_mode == mode else None
 
+    selected = None              # (mode, engine) on the slice now, network or not
+
     def mode_selected(self, mode: str, engine) -> None:
+        self.selected = (mode, engine)
         asyncio.ensure_future(self._switch(mode, engine))
 
+    def deselect(self) -> None:
+        self.selected = None
+
+        async def stop():
+            if self.active is not None:
+                await self.active.stop()
+                self.active, self.active_mode = None, None
+        asyncio.ensure_future(stop())
+
     async def reconnect(self) -> None:
-        """Called after the config page saves (new talkgroup, reflector...)."""
-        if self.active_mode and self.active and self.active.listener:
+        """Called after the config page saves (new talkgroup, reflector, or RF <-> network).
+        v0.17.0 only reconnected an open link: switching the selected mode from RF to network
+        on the page linked nothing until the mode was selected again (K5WH, P25)."""
+        if self.selected is not None:
+            await self._switch(*self.selected, force=True)
+        elif self.active_mode and self.active and self.active.listener:
             await self._switch(self.active_mode, self.active.listener, force=True)
 
     async def _switch(self, mode: str, engine, force: bool = False) -> None:

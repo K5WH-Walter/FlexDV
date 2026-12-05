@@ -667,6 +667,8 @@ class Waveform:
             asyncio.ensure_future(self.apply_operation())
             if self.ctx.net:
                 self.ctx.net.mode_selected(mode, eng)
+        elif self.ctx.net and hasattr(self.ctx.net, "deselect"):
+            self.ctx.net.deselect()                  # the slice left FlexDV's modes
 
     def _channel_mhz(self, sid: int) -> float:
         s = self.slices.get(sid)
