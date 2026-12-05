@@ -288,6 +288,7 @@ class Lists:
             snapshot = json.dumps(self._data)
         if self.path:
             try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(".tmp")
                 tmp.write_text(snapshot)
                 tmp.replace(self.path)

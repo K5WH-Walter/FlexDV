@@ -551,8 +551,11 @@ async function loadRefl(mode) {
   if (reflLists[mode] || reflLoading[mode]) return;
   reflLoading[mode] = true;
   try {
-    reflLists[mode] = await (await fetch("/api/lists/" + mode)).json();
+    const got = await (await fetch("/api/lists/" + mode)).json();
+    reflLists[mode] = got;
     showRefl(); fillPicks();
+    // FlexDV downloads the lists a little after it starts: a page opened before then asks again
+    if (!got.reflectors.some(r => !r.own)) setTimeout(() => { delete reflLists[mode]; showRefl(); }, 15000);
   } catch (e) { /* typed names still work */ }
   reflLoading[mode] = false;
 }
@@ -585,7 +588,9 @@ async function loadLists(net) {
   if (dmrLists[net] || dmrListsLoading[net]) return;
   dmrListsLoading[net] = true;
   try {
-    dmrLists[net] = await (await fetch("/api/lists/dmr/" + net)).json();
+    const got = await (await fetch("/api/lists/dmr/" + net)).json();
+    dmrLists[net] = got;
+    if (got.talkgroups_source === "built-in") setTimeout(() => { delete dmrLists[net]; loadLists(net); }, 15000);
     fillServers($(net === "tgif" ? "#tgif-servers" : "#bm-masters"));
     showTgName(); fillPicks();
   } catch (e) { /* page still works with typed values */ }

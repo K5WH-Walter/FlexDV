@@ -2831,3 +2831,19 @@ def test_pistar_host_file_names_and_nxdn_descriptions(tmp_path):
     assert nx[12]["desc"] == "xreflector" and nx[97]["desc"] == "New England & Digital"
     assert L.reflectors("m17")["reflectors"][0]["name"] == "M17-138"
     assert L.resolve("ysf", "GB-YorkshireUK")["port"] == 42005
+
+
+def test_lists_cache_folder_is_created(tmp_path):
+    """K5WH's Pi logged 'could not save the list cache' (folder missing): the lists were
+    downloaded again on every start."""
+    from flexdv.net.lists import Lists
+    p = tmp_path / "missing" / "flexdv-lists.json"
+    L = Lists(p, fetch=lambda u: {}, autostart=False,
+              fetch_text=lambda u: "M17-138\t103.195.7.20\t17000\n")
+    assert L.refresh("m17_hosts") and p.exists()
+
+
+def test_page_asks_again_when_lists_are_not_downloaded_yet():
+    """A page opened in the first minute after FlexDV starts got empty lists and kept them."""
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    assert "delete reflLists[mode]" in page and "delete dmrLists[net]" in page
