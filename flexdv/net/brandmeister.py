@@ -147,7 +147,8 @@ class Brandmeister(asyncio.DatagramProtocol):
                        "hotspot is logged in with this ID (else set a Hotspot SSID on the Station tab)." if step.startswith("the password")
                        else "The password was accepted. The master turns the configuration down when this hotspot ID "
                             "is already logged in elsewhere (your repeater, Pi-Star or openSPOT using the same ID "
-                            "and SSID): give FlexDV its own Hotspot SSID on the Station tab, e.g. 08."
+                            "and SSID): give FlexDV its own Hotspot SSID on the Station tab, e.g. 08. "
+                            "If that does not help, set the hotspot security password again in SelfCare and here."
                        if step.startswith("the configuration") else
                        "Check the DMR ID and the hotspot security password.")
                 log.error("%s refused the login at %s, hotspot ID %d, callsign %s (%d refusals). %s Trying "

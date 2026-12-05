@@ -1003,7 +1003,7 @@ class Waveform:
         if state == "UNKEY_REQUESTED":
             if eng.transmitting:
                 eng.end_tx()
-                if self._lead_sent and eng.modulator is not None:
+                if self._lead_sent and eng.modulator is not None and not eng.network_mode:
                     # the radio still holds the head start when it unkeys and drops it: pad the
                     # over by that much carrier, so what is dropped isn't the end pattern
                     # (K5WH's MMDVM logged 'transmission lost' instead of an end of transmission)

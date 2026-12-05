@@ -245,6 +245,9 @@ class ModeEngine:
             pass
         self.diag["tx_packets"] += 1
         if self.network_mode:
+            # nothing goes out over RF: drop anything queued for the modulator (the end-of-over
+            # padding), or the over never counts as finished and the radio stays keyed
+            self.modulator.clear()
             return np.zeros(len(mic), dtype=np.float32)   # RF power is held at 0
         test = self.ctx.config.get("radio", "tx_test", default="off")
         if test and test != "off":

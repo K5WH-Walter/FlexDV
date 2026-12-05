@@ -2887,3 +2887,18 @@ def test_reflector_keepalive_stops_cleanly():
         await r.stop()
         await _a.sleep(0.15)
     _a.run(run())
+
+
+def test_network_over_ends_at_unkey(cfg):
+    """K5WH: in network operation the radio stayed keyed 6-27 s after unkey: the end-of-over
+    padding sat in the modulator, which network operation never drains."""
+    from flexdv.modes.m17 import M17Engine
+    cfg.update({"m17": {"operation": "network"}})
+    eng = M17Engine(WaveformContext(cfg))
+    eng.start_tx()
+    eng.end_tx()
+    eng.modulator.write(np.zeros(5000, dtype=np.float32))     # the head-start padding
+    out = eng.tx_packet(np.zeros(128, dtype=np.float32))
+    assert not out.any() and len(eng.modulator) == 0
+    eng._tx_end_time -= 1.0
+    assert eng.tx_finished()
