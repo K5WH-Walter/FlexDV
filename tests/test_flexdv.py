@@ -2847,3 +2847,9 @@ def test_page_asks_again_when_lists_are_not_downloaded_yet():
     """A page opened in the first minute after FlexDV starts got empty lists and kept them."""
     page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
     assert "delete reflLists[mode]" in page and "delete dmrLists[net]" in page
+
+
+def test_page_pulldowns_have_type_to_search():
+    """K5WH: type part of a name or a number (us-amsat, 27417) to narrow any long list."""
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    assert 'class: "pick-find"' in page and "function buildPick" in page and "localeCompare" in page

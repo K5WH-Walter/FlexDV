@@ -59,6 +59,7 @@
   .quick button { font: 13px ui-monospace, Menlo, monospace; }
   .quick button.sel { border-color: var(--accent); color: var(--accent); }
   select.pick + input { margin-top: 4px; }
+  input.pick-find { margin-bottom: 4px; font-size: 13px; }
   .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; font-size: 14px; }
   .kv div:nth-child(odd) { color: var(--muted); }
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
@@ -643,28 +644,60 @@ function pickSelect(inp) {
   if (sel && sel.classList.contains("pick")) return sel;
   sel = el("select", {class: "pick"});
   inp.before(sel);
+  // search box for the long lists: type part of a name or a number, the list narrows as you type
+  const find = el("input", {type: "search", class: "pick-find", placeholder: "search: type part of a name or number", autocomplete: "off"});
+  sel.before(find); sel._find = find;
+  find.oninput = () => buildPick(sel, find.value);
+  find.onkeydown = e => {
+    if (e.key === "ArrowDown" && sel.size > 1) { e.preventDefault(); sel.focus(); sel.selectedIndex = 0; }
+    if (e.key === "Enter") { e.preventDefault();
+      const first = [...sel.options].find(o => !o.disabled && o.value !== OTHER);
+      if (first) { sel.value = first.value; sel.onchange(); } }
+    if (e.key === "Escape") { find.value = ""; buildPick(sel, ""); fillPicks(); }
+  };
+  sel.onkeydown = e => { if (e.key === "Enter" && sel.size > 1) { e.preventDefault(); sel.onchange(); } };
   sel.onchange = () => {
     if (sel.value === OTHER) { inp.dataset.manual = "1"; inp.style.display = ""; inp.focus(); return; }
+    if (!sel.value) return;
     delete inp.dataset.manual;
-    inp.value = sel.value; inp.onchange && inp.onchange(); fillPicks();
+    inp.value = sel.value;
+    if (find.value) { find.value = ""; buildPick(sel, ""); }
+    inp.onchange && inp.onchange(); fillPicks();
   };
   return sel;
+}
+const squash = x => String(x).toLowerCase().replace(/[^a-z0-9@]/g, "");
+function buildPick(sel, q) {
+  q = String(q || "").trim().toLowerCase();
+  const qs = squash(q), keep = sel.value;
+  const hit = ([v, t]) => { const a = String(t).toLowerCase(), b = String(v).toLowerCase();
+    return a.includes(q) || b.includes(q) || (qs && (squash(a).includes(qs) || squash(b).includes(qs))); };
+  sel.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  let n = 0;
+  sel._groups.forEach(([label, items]) => {
+    const its = q ? items.filter(hit) : items;
+    if (!its.length) return;
+    n += its.length;
+    const box = label ? el("optgroup", {label}) : frag;
+    its.forEach(([v, t]) => box.append(el("option", {value: String(v), text: t})));
+    if (label) frag.append(box);
+  });
+  if (q && !n) frag.append(el("option", {value: "", text: "no match (choose Other to type it)", disabled: ""}));
+  if (sel._other) frag.append(el("option", {value: OTHER, text: sel._other}));
+  sel.append(frag);
+  if (q) { sel.size = Math.min(12, Math.max(3, sel.options.length + sel.querySelectorAll("optgroup").length)); sel.value = ""; }
+  else { sel.removeAttribute("size"); sel.value = keep; }
+  sel._find.style.display = sel._groups.reduce((a, [, i]) => a + i.length, 0) > 20 ? "" : "none";
 }
 // groups: [[group label or "", [[value, text], ...]], ...]
 function fillPick(inp, groups, sig, otherText) {
   const sel = pickSelect(inp);
   if (sel.dataset.sig !== sig) {
-    sel.innerHTML = ""; sel.dataset.sig = sig;
-    const frag = document.createDocumentFragment();
-    groups.forEach(([label, items]) => {
-      if (!items.length) return;
-      const box = label ? el("optgroup", {label}) : frag;
-      items.forEach(([v, t]) => box.append(el("option", {value: String(v), text: t})));
-      if (label) frag.append(box);
-    });
-    if (otherText) frag.append(el("option", {value: OTHER, text: otherText}));
-    sel.append(frag);
+    sel.dataset.sig = sig; sel._groups = groups; sel._other = otherText;
+    buildPick(sel, sel._find.value);
   }
+  if (sel._find.value) return;          // leave a search the user is typing alone
   const v = String(inp.value), listed = v !== "" && [...sel.options].some(o => o.value === v);
   if (listed && !inp.dataset.manual) { sel.value = v; inp.style.display = "none"; }
   else if (otherText) { sel.value = OTHER; inp.style.display = ""; }
@@ -677,7 +710,9 @@ function tgGroups(net) {
   return [["Your quick picks", own], [L ? `${name} talkgroups (${L.talkgroups.length})` : "", L ? L.talkgroups.map(t => [t.id, `${t.id}  ${t.name}`]) : []]];
 }
 function reflGroups(mode) {
-  const L = reflLists[mode], items = L ? L.reflectors : [];
+  const L = reflLists[mode];
+  let items = L ? L.reflectors : [];
+  if (mode === "ysf" || mode === "m17") items = [...items].sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: "base"}));
   const text = r => mode === "ysf" ? `${r.name}${r.desc ? "  - " + r.desc : ""}  (${r.id})` : `${r.name}${r.desc ? "  - " + r.desc : ""}`;
   return [["Your table", items.filter(r => r.own).map(r => [r.name, text(r)])],
           [L ? `Published list (${items.filter(r => !r.own).length})` : "", items.filter(r => !r.own).map(r => [r.name, text(r)])]];
