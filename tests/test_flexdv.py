@@ -2806,3 +2806,28 @@ def test_web_page_has_pulldowns_for_every_choice_field():
                     ("nxdn.network.reflector", "refl-nxdn"), ("m17.network.reflector", "refl-m17")]:
         assert f'data-k="{k}" data-pick="{kind}"' in page, k
     assert "<datalist" not in page and 'id="bm-masters"' in page
+
+
+def test_pistar_host_file_names_and_nxdn_descriptions(tmp_path):
+    """K5WH: NXDN and M17 lists were empty: Pi-Star serves NXDN_Hosts.txt, YSF_Hosts.txt and
+    M17_Hosts.txt (with an underscore). NXDN names come from Pi-Star's reflector page."""
+    from flexdv.net.lists import Lists
+    page = ('<table id="nxdn-list"><tbody><tr><td class="num">12</td><td>xreflector</td><td>TG 12</td></tr>'
+            '<tr><td class="num">97</td><td>New England &amp; Digital</td><td>TG 97</td></tr></tbody></table>')
+    files = {"NXDN_Hosts.txt": "# x\n12\t10.0.0.12\t41400\n97\t10.0.0.97\t41400\n",
+             "M17_Hosts.txt": "M17-138\t103.195.7.20\t17000\n",
+             "YSF_Hosts.txt": "00026;GB-YorkshireUK;YorkshireNet;78.110.165.36;42005;000;\n",
+             "nxdn_reflectors.php": page}
+
+    def fetch_text(url):
+        name = url.rsplit("/", 1)[1]
+        if name not in files:
+            raise OSError("404")
+        return files[name]
+    L = Lists(None, fetch=lambda u: {}, autostart=False, fetch_text=fetch_text)
+    for k in ("nxdn_hosts", "nxdn_names", "m17_hosts", "ysf_hosts"):
+        assert L.refresh(k), k
+    nx = {r["tg"]: r for r in L.reflectors("nxdn")["reflectors"]}
+    assert nx[12]["desc"] == "xreflector" and nx[97]["desc"] == "New England & Digital"
+    assert L.reflectors("m17")["reflectors"][0]["name"] == "M17-138"
+    assert L.resolve("ysf", "GB-YorkshireUK")["port"] == 42005

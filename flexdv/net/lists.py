@@ -15,7 +15,9 @@ M17          M17Hosts.txt       "M17-XXX<ws>ip<ws>port"
 """
 from __future__ import annotations
 
+import html
 import json
+import re
 import logging
 import threading
 import time
@@ -93,6 +95,11 @@ def _fetch_text(url: str) -> str:
 
 
 HOSTFILES = ("https://www.pistar.uk/downloads/", "https://hostfiles.refcheck.radio/")
+NXDN_NAMES_URL = "https://www.pistar.uk/nxdn_reflectors.php"
+
+
+def _hostfile(*names: str) -> list[str]:
+    return [h + n for h in HOSTFILES for n in names]
 
 
 def _lines(text: str):
@@ -143,6 +150,17 @@ def parse_nxdn_hosts(text) -> list[dict]:
         f = ln.split()
         if len(f) >= 3 and f[0].isdigit() and f[2].isdigit():
             out.append({"name": f"TG {int(f[0])}", "tg": int(f[0]), "host": f[1], "port": int(f[2])})
+    return out
+
+
+_NXDN_ROW = re.compile(r'<tr>\s*<td[^>]*>\s*(\d+)\s*</td>\s*<td[^>]*>(.*?)</td>', re.S | re.I)
+
+
+def parse_nxdn_names(text) -> list[dict]:
+    out = []
+    for tg, desc in _NXDN_ROW.findall(str(text)):
+        desc = " ".join(html.unescape(re.sub(r"<[^>]+>", "", desc)).split())
+        out.append({"tg": int(tg), "desc": desc})
     return out
 
 
@@ -199,9 +217,12 @@ class Lists:
         "dstar_xlx": ([h + "XLXHosts.txt" for h in HOSTFILES], parse_xlx_hosts),
         "dstar_ref": ([h + "DPlus_Hosts.txt" for h in HOSTFILES], parse_dplus_hosts),
         "dstar_dcs": ([h + "DCS_Hosts.txt" for h in HOSTFILES], parse_dcs_hosts),
-        "ysf_hosts": ([h + "YSFHosts.txt" for h in HOSTFILES], parse_ysf_hosts),
-        "nxdn_hosts": ([h + "NXDNHosts.txt" for h in HOSTFILES], parse_nxdn_hosts),
-        "m17_hosts": ([h + "M17Hosts.txt" for h in HOSTFILES], parse_m17_hosts),
+        # Pi-Star names these with an underscore (YSF_Hosts.txt); older mirrors without
+        "ysf_hosts": (_hostfile("YSF_Hosts.txt", "YSFHosts.txt"), parse_ysf_hosts),
+        "nxdn_hosts": (_hostfile("NXDN_Hosts.txt", "NXDNHosts.txt"), parse_nxdn_hosts),
+        "m17_hosts": (_hostfile("M17_Hosts.txt", "M17Hosts.txt"), parse_m17_hosts),
+        # NXDN_Hosts.txt has numbers only: the names come from Pi-Star's NXDN reflector page
+        "nxdn_names": ([NXDN_NAMES_URL], parse_nxdn_names),
     }
 
     def __init__(self, cache_path: Path | None = None, fetch=_fetch_json, autostart: bool = True,
@@ -339,6 +360,9 @@ class Lists:
             got, src, w = self.get(key)
             srcs.append(src)
             when = max(when, w)
+            if key == "nxdn_hosts":
+                names = {n["tg"]: n["desc"] for n in self.get("nxdn_names")[0] if n.get("desc")}
+                got = [dict(r, desc=names[r["tg"]]) if r.get("tg") in names else r for r in got]
             for r in got:
                 if r["name"].upper() not in seen:
                     items.append(r)

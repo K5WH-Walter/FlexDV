@@ -712,7 +712,7 @@ function fillPicks() {
     }
     else if (kind === "nxdn-tg") { const L = reflLists.nxdn;
       const own = cfg.nxdn.reflectors.filter(r => r.tg).map(r => [r.tg, `${r.tg}  ${r.name || ""}`]);
-      const tgs = L ? L.reflectors.filter(r => r.tg && !r.own).map(r => [r.tg, String(r.tg)]) : [];
+      const tgs = L ? L.reflectors.filter(r => r.tg && !r.own).map(r => [r.tg, `${r.tg}${r.desc ? "  " + r.desc : ""}`]) : [];
       fillPick(inp, [["", [[65535, "65535  all call"]]], ["Your table", own], [L ? `NXDN reflector talkgroups (${tgs.length})` : "", tgs]],
                `nxdn:${tgs.length}:${JSON.stringify(own)}`, "Other: type a talkgroup...");
     }
