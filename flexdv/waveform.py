@@ -661,6 +661,15 @@ class Waveform:
     async def _mode_setup(self, sid: int, eng) -> None:
         """One command at a time: v0.3.3 sent filter, TX filter and DAX IQ together
         on mode select and the radio answered none of them within 5 s."""
+        fm = getattr(eng, "fm", None)
+        if fm is not None:
+            try:
+                fc = float(self.ctx.config.get(eng.config_key, "rf", "offset_hz", default=fm.fc) or fm.fc)
+            except (TypeError, ValueError):
+                fc = fm.fc
+            if 2000 <= fc <= 8000 and fc != fm.fc:
+                log.info("%s signal tone moved from %.0f to %.0f Hz", eng.short, fm.fc, fc)
+                fm.fc = fc
         await self._set_slice_filter(sid, eng)
         await self._open_txfilter(eng)
         await self._set_xit(sid, eng)
