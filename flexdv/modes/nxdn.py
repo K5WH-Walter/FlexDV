@@ -88,6 +88,23 @@ class NxdnEngine(AmbeEngine):
     # gateway's announcements come from it, so it is never one to follow
     GATEWAY_TG = 9999
 
+    _muted = False
+
+    def _hear(self, dst: int | None) -> bool:
+        """Receive filter: every talkgroup, or only the one chosen (plus 9999, the gateway's
+        announcements, if 'hear repeater announcements' is on)."""
+        if dst is None or not self._rf("rx_tg_only", False):
+            return True
+        if dst == self.GATEWAY_TG and self._rf("hear_gateway", True):
+            return True
+        if self.network_mode:
+            cli = self.ctx.net.client("NXDN") if getattr(self.ctx, "net", None) else None
+            return cli is None or dst == getattr(cli, "tg", dst)
+        try:
+            return dst == int(self._rf("talkgroup", 65000) or 0)
+        except (TypeError, ValueError):
+            return True
+
     def _tg(self) -> int:
         try:
             # through a repeater or hotspot the talkgroup picks the reflector: always the one chosen
@@ -296,6 +313,7 @@ class NxdnEngine(AmbeEngine):
                     call = N.VCall.from_bytes(Y.bytes_msb(np.concatenate([bits, np.zeros(8, dtype=np.uint8)])))
                     if call.msg == N.MSG_VCALL:
                         self._rx_call = call
+                        self._muted = not self._hear(call.dst)
                         self.heard(str(call.src), f"TG {call.dst}")
                         log.info("NXDN (late entry) ID %d -> TG %d, RAN %d", call.src, call.dst, ran)
                         self._learn(ran, call, partial=True)
@@ -304,7 +322,8 @@ class NxdnEngine(AmbeEngine):
             for k in range(4):
                 u, fixes = N.vch_decode(soft[N.BODY_OFF + 72 * k:N.BODY_OFF + 72 * (k + 1)])
                 d["golay_fixes"] += fixes
-                self._queue_decode(Y.bits_to_ambe49(u))
+                if not self._muted:
+                    self._queue_decode(Y.bits_to_ambe49(u))
 
     def net_nxdn(self, src: int, dst: int, flags: int, data33: bytes) -> None:
         """A packet from the NXDN reflector (asyncio thread)."""
@@ -323,8 +342,9 @@ class NxdnEngine(AmbeEngine):
                 self._start_over(N.VCall(src=src, dst=dst))
             self.diag["voice_frames"] += 1
             self._over_frames += 1
-            for u in x:
-                self._queue_decode(Y.bits_to_ambe49(u))
+            if not self._muted:
+                for u in x:
+                    self._queue_decode(Y.bits_to_ambe49(u))
 
     def _good(self, pol: bool) -> None:
         if self._pol != pol:
@@ -338,7 +358,10 @@ class NxdnEngine(AmbeEngine):
         self._rx_call = call
         self._sacch_parts = {}
         self._over_frames = 0
+        self._muted = not self._hear(call.dst if call is not None else None)
         self.new_over()
+        if call is not None and self._muted:
+            log.info("NXDN: ID %d -> TG %d not played (Receive: talkgroup chosen only)", call.src, call.dst)
         if call is not None:
             self.heard(str(call.src), f"TG {call.dst}")
             log.info("NXDN header: ID %d -> TG %d%s", call.src, call.dst, "" if call.group else " (individual)")

@@ -152,6 +152,8 @@ DEFAULTS: dict[str, Any] = {
                "learned_inverted": False,
                "follow_heard": True,    # transmit with the RAN/TG/call options of the last station heard
                "learned_ran": None, "learned_tg": None, "learned_vcall": "",
+               "rx_tg_only": False,     # play only the talkgroup chosen (else every talkgroup heard)
+               "hear_gateway": True,    # ...and always TG 9999: the repeater's gateway announcements
                "preamble_ms": 200},
         "mic_gain_db": -25.0,           # mic level into the vocoder (same AMBE+2 rate as Fusion)
         "reflectors": [

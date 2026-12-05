@@ -3019,3 +3019,32 @@ def test_nxdn_repeater_uses_the_chosen_talkgroup_not_the_gateway_one(cfg):
     assert e._tg() == 31665                       # never 9999
     cfg.update({"nxdn": {"rf": {"learned_tg": 200}}})
     assert e._tg() == 200                         # simplex: follow the station heard
+
+
+def test_nxdn_receive_filter_keeps_repeater_announcements(cfg):
+    """K5WH: an option to always hear TG 9999 (the gateway's announcements) whatever talkgroup."""
+    import numpy as _np
+    from flexdv.modes import nxdnlib as N
+    from flexdv.modes.nxdn import NxdnEngine
+    from flexdv.net.links import NxdnReflector
+    cfg.update({"nxdn": {"operation": "network", "rf": {"rx_tg_only": True, "hear_gateway": True}}})
+    cli = NxdnReflector("K5WH", 65000, "127.0.0.1")
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    e = NxdnEngine(ctx)
+    played = []
+    e._queue_decode = played.append
+    u = [_np.zeros(49, dtype=_np.uint8)] * 4
+
+    def over(dst):
+        played.clear()
+        call = N.VCall(src=7872, dst=dst)
+        e.net_nxdn(7872, dst, 1, N.net_header(1, call))
+        e.net_nxdn(7872, dst, 1, N.net_voice(1, call, 0, u))
+        e.net_nxdn(7872, dst, 1, N.net_header(1, N.VCall(src=7872, dst=dst, msg=N.MSG_TX_REL)))
+        return len(played)
+    assert over(65000) == 4 and over(9999) == 4 and over(31665) == 0
+    cfg.update({"nxdn": {"rf": {"hear_gateway": False}}})
+    assert over(9999) == 0
+    cfg.update({"nxdn": {"rf": {"rx_tg_only": False}}})
+    assert over(31665) == 4
