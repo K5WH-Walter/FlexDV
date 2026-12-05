@@ -757,6 +757,13 @@ class Waveform:
             return
         khz = float(eng.repeater_offset_khz())
         s = self.slices.get(sid)
+        if not khz and not eng.network_mode and eng.access() == "duplex":
+            # K5WH (P25): Duplex chosen with the offset left at 0 kHz looked "stuck on simplex"
+            self.dup_error = (f"{eng.name} is set to Duplex but its repeater offset is 0 kHz: transmit stays on "
+                              f"the receive frequency (set the offset on the {eng.name} tab)")
+            log.warning("%s", self.dup_error)
+        elif self.dup_error.startswith(f"{eng.name} is set to Duplex"):
+            self.dup_error = ""
         if khz and s is not None and s.rf_mhz:
             log.info("%s duplex: receive %.6f MHz, transmit %.6f MHz (%+.0f kHz) on the same slice",
                      eng.short, s.rf_mhz, s.rf_mhz + khz / 1000.0, khz)

@@ -547,7 +547,16 @@ function bindInputs() {
       if (val === "true" || val === "false") val = val === "true";
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
       if (k === "dmr.network.talkgroup" || k === "dmr.rf.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
-      set(cfg, k, val); touch(); if (inp.dataset.list || k.endsWith("network.reflector") || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k.endsWith(".rf.access")) render(); };
+      set(cfg, k, val); touch();
+      if (k.endsWith(".rf.access") && val === "duplex") {
+        const rf = cfg[k.split(".")[0]].rf, f = window.radioMHz || 0;
+        if (!Number(rf.repeater_offset_khz)) {
+          // the usual US repeater offsets for the band the slice is on
+          const std = f >= 420 && f < 450 ? 5000 : f >= 222 && f < 225 ? -1600 : f >= 147 && f < 148 ? 600
+                    : f >= 144 && f < 147 ? -600 : f >= 902 && f < 928 ? -12000 : 0;
+          if (std) { rf.repeater_offset_khz = std; msg(`Repeater offset set to ${std > 0 ? "+" : ""}${std} kHz for ${f.toFixed(3)} MHz: check it, then Save`, ""); }
+        }
+      } if (inp.dataset.list || k.endsWith("network.reflector") || k.includes("talkgroup") || k === "dmr.network.network" || k === "dmr.rf.tg_list" || k.endsWith(".rf.access")) render(); };
   });
 }
 
@@ -587,7 +596,13 @@ function render() {
   const dnet = cfg.dmr.network.network || "brandmeister";
   $$("[data-net]").forEach(e => e.style.display = e.dataset.net === dnet ? "" : "none");
   $$("[data-rpt]").forEach(e => e.style.display = cfg.dmr.rf.access === "repeater" ? "" : "none");
-  $$("[data-dup]").forEach(e => e.style.display = cfg[e.dataset.dup].rf.access === "duplex" ? "" : "none");
+  $$("[data-dup]").forEach(e => {
+    const rf = cfg[e.dataset.dup].rf, dup = rf.access === "duplex";
+    e.style.display = dup ? "" : "none";
+    let w = e.querySelector("small.dupwarn");
+    if (!w) { w = el("small", {class: "dupwarn"}); w.style.color = "var(--warn, #f0a030)"; e.append(w); }
+    w.textContent = dup && !Number(rf.repeater_offset_khz) ? "0 kHz: transmit stays on the receive frequency. Set the repeater's offset." : "";
+  });
   $("#dmr-timing-state").textContent = cfg.dmr.rf.tx_timing_locked ? "Found: the repeater repeats you at this setting." : "Not found yet.";
   loadLists(dnet);
   if (cfg.dmr.rf.tg_list && cfg.dmr.rf.tg_list !== "none") loadLists(cfg.dmr.rf.tg_list);
@@ -884,6 +899,7 @@ async function poll() {
   try {
     const s = await (await fetch("/api/status")).json();
     const w = s.waveform || {};
+    window.radioMHz = w.frequency_mhz || 0;
     $("#p-ver").textContent = "v" + s.version;
     showConflicts(w);
     const prole = $("#p-role"); prole.style.display = s.role === "ambe_relay" ? "" : "none";

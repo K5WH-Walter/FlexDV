@@ -3299,3 +3299,29 @@ def test_switching_rf_to_network_on_the_page_links_at_save(cfg):
         await mgr.reconnect()
         assert mgr.active is None
     asyncio.run(go())
+
+
+def test_duplex_with_no_offset_is_reported(cfg):
+    """K5WH: P25 set to Duplex with the offset left at 0 kHz looked stuck on simplex."""
+    from flexdv.modes.p25 import P25Engine
+    cfg.update({"p25": {"rf": {"access": "duplex", "repeater_offset_khz": 0}}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = P25Engine(ctx)
+        eng._enc = eng._dec = _FakeImbe()
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=P25 tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 in_use=1")
+        await asyncio.sleep(0.3)
+        err = wf.dup_error
+        cfg.update({"p25": {"rf": {"repeater_offset_khz": 5000}}})
+        await wf.set_repeater_offset()
+        await wf.stop()
+        return err, wf.dup_error
+    err, after = asyncio.run(go())
+    assert "repeater offset is 0 kHz" in err and after == ""
+    page = open(os.path.join(os.path.dirname(__file__), "..", "flexdv", "web", "index.html")).read()
+    assert "dupwarn" in page and "f >= 420 && f < 450 ? 5000" in page
