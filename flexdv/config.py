@@ -70,6 +70,7 @@ DEFAULTS: dict[str, Any] = {
             "tx_timing_ms": 0.0,   # repeater: Flex transmit timing correction (found automatically)
             "tx_timing_auto": True,
             "tx_timing_locked": False,
+            "tx_monitor_target_ms": 0.0,   # self-monitor: where on air our burst lands on overs that work
             "call_type": "group",  # group | private
             "repeater_offset_khz": 0,
             "offset_hz": 5000, "dial_is_channel": True,

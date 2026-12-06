@@ -215,6 +215,11 @@ class DmrEngine(AmbeEngine):
         self._tdma: dict | None = None
         self._cal: dict | None = None              # transmission waiting for proof the repeater heard it
         self._cal_fails = 0
+        # repeater diagnostics: did the repeater relay each over, and can we see our own bursts
+        # in the receive stream while transmitting (and when they really went out)?
+        self._relays: list[tuple[float, bool]] = []     # (timing ms, relayed) this session
+        self._mon: DmrBurstDemod | None = None
+        self._mon_rms: list[float] = []
         self._pol: bool | None = None          # True = station heard is inverted vs MMDVM levels
         self._pol_time = 0.0
         self._cand: bool | None = None         # polarity guess from a lone voice sync
@@ -471,10 +476,12 @@ class DmrEngine(AmbeEngine):
             p0 = (st["t_ref"] + st["off"] / 1000.0 - b) * FS
             k = math.ceil((p + n + 2 * d0 - p0) / FRAME_SAMPLES)
             st["P"] = p0 + k * FRAME_SAMPLES
+            st["b0"] = b
         while st["P"] - d0 < p + n + FRAME_SAMPLES:
             if st["q"]:
                 arr = self._render(st["q"].popleft())
                 st["renders"].append((int(round(st["P"])) - d0, arr))
+                st.setdefault("sched", []).append(st["b0"] + st["P"] / FS)    # burst symbol 0 on air, Pi clock
                 self.diag["tdma_bursts"] += 1
             elif st["ending"]:
                 break
@@ -510,10 +517,62 @@ class DmrEngine(AmbeEngine):
             log.info("DMR repeater TX: %d bursts sent on the repeater's timing, %d frames empty (voice late)",
                      d.get("tdma_bursts", 0) - self._tdma.get("bursts0", 0),
                      d.get("tdma_underruns", 0) - self._tdma.get("under0", 0))
+            self._report_monitor()
+            self._mon = None
             self._tdma = None
             if self._cal is not None:
                 self._cal["end"] = time.monotonic()
                 self._cal["downlink"] = 0
+
+    def _report_monitor(self) -> None:
+        """What the receive stream showed while we transmitted on the repeater's timing."""
+        st = self._tdma
+        sched, seen = st.get("sched", []), st.get("mon", [])
+        rms = float(np.median(self._mon_rms)) if self._mon_rms else 0.0
+        self._last_mon_delay = None
+        if not seen:
+            log.info("DMR self-monitor: none of our %d bursts showed in the receive stream while transmitting "
+                     "(level %.3f): the radio mutes receive while keyed, so on-air timing can't be measured here",
+                     len(sched), rms)
+            self.diag["tx_monitor"] = "not visible"
+            return
+        # both our burst and the repeater's downlink pass the same receive path, so the receive
+        # latency cancels: this is where our burst really landed on air against our timeslot
+        ph = np.array([((ta - st["t_ref"]) * 1000.0 + 30.0) % 60.0 - 30.0 for ta in seen])
+        ph = ph[0] + (ph - ph[0] + 30.0) % 60.0 - 30.0          # keep them together across the ±30 wrap
+        st["mon_delay"] = float(np.median(ph))
+        self._last_mon_delay = st["mon_delay"]
+        log.info("DMR self-monitor: %d sync bursts of our %d bursts seen in the receive stream; on air they landed "
+                 "%+.1f ms from the start of our timeslot on the downlink (spread %.1f ms). Compare with the "
+                 "relay result below: the figure on overs the repeater relayed is the target.",
+                 len(seen), len(sched), st["mon_delay"], float(np.std(ph)))
+        self.diag["tx_monitor"] = f"{st['mon_delay']:+.1f} ms"
+        # the monitor shows the real on-air error, so correct the timing straight to the
+        # target instead of stepping through the search (only with a steady reading)
+        try:
+            target = float(self._rf("tx_monitor_target_ms", 0.0))
+        except (TypeError, ValueError):
+            target = 0.0
+        err = st["mon_delay"] - target
+        if bool(self._rf("tx_timing_auto", True)) and len(seen) >= 2 and float(np.std(ph)) < 2.0 \
+                and abs(err) > 0.5:
+            off = round((st["off"] - err) % 60.0, 2)
+            self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": off}}})
+            if self._cal is not None:
+                self._cal["mon_fixed"] = off
+            log.info("DMR self-monitor: %+.1f ms from the target %+.1f ms: timing corrected %.1f -> %.1f ms "
+                     "for the next key-up", err, target, st["off"], off)
+
+    def _relay_result(self, off: float, ok: bool, why: str = "") -> None:
+        self._relays.append((off, ok))
+        n_ok = sum(1 for _, k in self._relays if k)
+        same = [k for o, k in self._relays if abs(o - off) < 0.05]
+        self.diag["relayed"] = f"{n_ok}/{len(self._relays)}"
+        mon = getattr(self, "_last_mon_delay", None)
+        log.info("DMR repeater relay: %s%s. This session: %d of %d overs relayed; at timing %.1f ms: %d of %d%s",
+                 "YES, the repeater relayed us" if ok else "NO, the repeater did not decode us",
+                 f" ({why})" if why and not ok else "", n_ok, len(self._relays), off, sum(same), len(same),
+                 f"; self-monitor: landed {mon:+.1f} ms from our slot" if mon is not None else "")
 
     # timing search: did the repeater repeat us?
     def _cal_evidence(self, src: int, slot: int | None) -> None:
@@ -523,11 +582,18 @@ class DmrEngine(AmbeEngine):
         if src == c["src"]:
             self._cal = None
             self._cal_fails = 0
+            self._relay_result(c["off"], True)
             if slot is not None and slot != self._ts():
                 off = (c["off"] + 30.0) % 60.0
                 self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
                 log.info("DMR repeater heard us, but on timeslot %d: timing moved by 30 ms to %.1f ms", slot, off)
                 return
+            mon = getattr(self, "_last_mon_delay", None)
+            if mon is not None:
+                # it worked and we saw where it landed: that is the target from now on (and a
+                # monitor correction made before the repeater answered is undone)
+                self.ctx.config.update({"dmr": {"rf": {"tx_monitor_target_ms": round(mon, 2),
+                                                       "tx_timing_ms": round(c["off"], 2)}}})
             if not self._rf("tx_timing_locked"):
                 self.ctx.config.update({"dmr": {"rf": {"tx_timing_locked": True, "tx_timing_ms": round(c["off"], 2)}}})
             log.info("DMR repeater repeated our transmission: timing %.1f ms works, saved", c["off"])
@@ -538,6 +604,7 @@ class DmrEngine(AmbeEngine):
         c, self._cal = self._cal, None
         if c is None:
             return
+        self._relay_result(c["off"], False, why)
         self._cal_fails += 1
         locked = bool(self._rf("tx_timing_locked"))
         if locked and self._cal_fails < 2:
@@ -545,6 +612,10 @@ class DmrEngine(AmbeEngine):
             return
         if not bool(self._rf("tx_timing_auto", True)):
             log.info("DMR repeater did not repeat our transmission (%s); automatic timing is off", why)
+            return
+        if "mon_fixed" in c:
+            log.info("DMR repeater did not repeat our transmission (%s); the self-monitor already set "
+                     "timing %.1f ms for the next key-up", why, c["mon_fixed"])
             return
         off = (c["off"] + CAL_STEP_MS) % 60.0
         self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2), "tx_timing_locked": False}}})
@@ -716,8 +787,24 @@ class DmrEngine(AmbeEngine):
         self._pkt_t = None
         if self._rxlog and t - self._rxlog[-1][0] > 0.25:
             self._rxlog.clear()                    # a gap (we transmitted): start the clock fit again
+        if self._tdma is not None:
+            # transmitting on the repeater's timing: look for our own bursts in what the radio
+            # still sends from the receiver (a monitor or leakage would show when they really
+            # went out, which FlexDV can't otherwise see while keyed)
+            if self._mon is None:
+                self._mon = DmrBurstDemod(family="ms")
+                self._mon.abs0 = self._demod_count
+                self._mon_rms = []
+                self._tdma["mon"] = []
+            self._mon_rms.append(float(np.sqrt(np.mean(np.square(disc)))) if len(disc) else 0.0)
         self._demod_count += len(disc)
         self._rxlog.append((t, self._demod_count))
+        if self._mon is not None and self._tdma is not None:
+            for _sym, sign, at in self._mon.process(disc):
+                if sign is not None:
+                    ta = self._rx_time(at)
+                    if ta is not None:
+                        self._tdma["mon"].append(ta)
         if self._pol is not None and now - self._pol_time > 10 and self.status.state != "rx":
             self._pol = None
         for sym, sign, at in self.demod.process(disc):

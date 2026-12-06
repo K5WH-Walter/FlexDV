@@ -932,7 +932,7 @@ async function poll() {
     const dg = act.diag || {}; $("#dg-kv").innerHTML = "";
     const order = [["frames_concealed","Frames concealed (lost)"],["last_metric","Last frame error metric"],["iq_dropped","DAX IQ packets dropped (CPU)"],["rx_packets","RX packets"],["rx_packet_len","Samples per packet"],["rx_zero_tail","Packets ending in zeros"],["rx_rms","RX level (rms)"],["sync_hits","Sync hits"],["best_sync","Best sync match"],
       ["lsf_ok","Headers OK"],["lsf_bad","Headers bad"],["frames_ok","Frames OK"],["frames_bad","Frames bad"],
-      ["rx_polarity","RX polarity"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
+      ["rx_polarity","RX polarity"],["relayed","Repeater relayed (overs)"],["tx_monitor","Own TX seen on air"],["tx_packets","TX packets"],["tx_peak","TX peak level"],["tx_level","TX symbol level"]];
     if (w.daxiq_note) $("#dg-kv").append(el("div", {text: "Action needed"}), el("div", {class: "mono", text: w.daxiq_note}));
     if (w.daxiq) [["DAX IQ state", w.daxiq.state], ["DAX IQ stream", w.daxiq.stream], ["DAX IQ packets", w.daxiq.packets],
       ["DAX IQ gaps", w.daxiq.seq_gaps], ["DAX IQ rate (used / measured)", `${w.daxiq.rate} / ${w.daxiq.measured_rate} S/s`]].forEach(([k, v]) => $("#dg-kv").append(el("div", {text: k}), el("div", {class: "mono", text: String(v)})));

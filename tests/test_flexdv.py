@@ -1976,7 +1976,7 @@ def test_dmr_repeater_receive_picks_the_timeslot(cfg):
     assert e.diag["voice_bursts"] == 0 and e.diag["downlink_bursts"] > 100
 
 
-def _rpt_session(cfg, monkeypatch, Lr=0.037, Lt=0.051, presses=1, judge=None, seed=5):
+def _rpt_session(cfg, monkeypatch, Lr=0.037, Lt=0.051, presses=1, judge=None, seed=5, monitor=False):
     """Downlink heard, then key-ups with the repeater judging our timing.  Fake clock."""
     import numpy as np
     import flexdv.modes.dmr as M
@@ -2012,6 +2012,10 @@ def _rpt_session(cfg, monkeypatch, Lr=0.037, Lt=0.051, presses=1, judge=None, se
             if j == 150:
                 e.end_tx()
             out.append(e.tx_packet(np.zeros(128, np.float32)))
+            if monitor:                                      # the radio passes our own TX back
+                a = out[-1].copy().view(M._Timed)
+                a.t = c0 + (j + 1) * 128 / 24000 + Lt + Lr
+                e.demodulate(e.shape_rx(a))
         out = np.concatenate(out)
         on = np.abs(out) > 0.25
         starts = np.flatnonzero(on[1:] & ~on[:-1]) + 1
@@ -2042,6 +2046,37 @@ def test_dmr_repeater_tx_lands_on_the_slot_grid(cfg, monkeypatch):
     assert e.diag["tdma_underruns"] == 0
     on = np.abs(out) > 0.25                                   # RF only during our 27.5 ms bursts
     assert 0.40 < on[np.argmax(on):].mean() < 0.52
+
+
+def test_dmr_repeater_self_monitor_and_relay_log(cfg, monkeypatch, caplog):
+    import logging
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 29.5, "tx_timing_auto": False}}})
+    with caplog.at_level(logging.INFO):
+        (r, e, out), = _rpt_session(cfg, monkeypatch, presses=1, monitor=True)
+    # our burst's on-air position against our slot on the downlink, receive latency cancelled
+    assert e._last_mon_delay is not None and abs(e._last_mon_delay) < 1
+    assert "bursts seen in the receive stream" in caplog.text
+    assert "YES, the repeater relayed us" in caplog.text and e.diag["relayed"] == "1/1"
+
+
+def test_dmr_repeater_self_monitor_corrects_timing_in_one_press(cfg, monkeypatch):
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 41.5}}})
+    res = _rpt_session(cfg, monkeypatch, presses=3, monitor=True)
+    # first press 12 ms late: the monitor sees it and sets 29.5 ms; the second press is relayed
+    assert len(res) == 2 and abs(res[-1][0][0] - 30) < 0.5
+    assert cfg.get("dmr", "rf", "tx_timing_locked") and abs(cfg.get("dmr", "rf", "tx_timing_ms") - 29.5) < 0.3
+
+
+def test_dmr_repeater_relay_log_without_monitor(cfg, monkeypatch, caplog):
+    import logging
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 5.0, "tx_timing_auto": False}}})
+    with caplog.at_level(logging.INFO):
+        (r, e, out), = _rpt_session(cfg, monkeypatch, presses=1)
+    assert e.diag["tx_monitor"] == "not visible"
+    assert "NO, the repeater did not decode us" in caplog.text and e.diag["relayed"] == "0/1"
 
 
 def test_dmr_repeater_timing_found_automatically(cfg, monkeypatch):
