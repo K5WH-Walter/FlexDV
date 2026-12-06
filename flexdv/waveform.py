@@ -181,6 +181,7 @@ class Waveform:
         await self.api.command("sub gps all")
         await self.api.command("sub pan all")
         await self.api.command("sub tx all")
+        await self.api.command("sub client all")   # names of the programs connected, for the logs
         await self.api.command(f'message severity=info "FlexDV {__version__} connected: {" ".join(self.regs)}"')
 
     async def stop(self) -> None:
@@ -323,6 +324,9 @@ class Waveform:
 
     # ---- status from the radio --------------------------------------
     def _on_status(self, name: str, obj: str, kv: dict) -> None:
+        if name == "client" and obj:
+            self._on_client(obj, kv)
+            return
         if name == "slice":
             self._on_slice(int(obj), kv)
         elif name == "interlock":
@@ -347,6 +351,41 @@ class Waveform:
             self._daxiq_check()
         elif name == "stream" and obj and self.daxiq is not None:
             self.daxiq.stream_status(obj, kv)
+
+    def _on_client(self, obj: str, kv: dict) -> None:
+        """Remember what each connected program calls itself, to name who changes our slices."""
+        try:
+            h = int(obj, 16)
+        except ValueError:
+            return
+        clients = self.__dict__.setdefault("clients", {})
+        if kv.get("state") == "disconnected":
+            gone = clients.pop(h, None)
+            if gone:
+                log.info("radio client %s disconnected", gone)
+            return
+        info = clients.setdefault(h, {})
+        for k in ("program", "station", "client_id", "local_ptt"):
+            if k in kv:
+                info[k] = kv[k]
+        name = self.client_name(h)
+        if name and info.get("_logged") != name:
+            info["_logged"] = name
+            log.info("radio client 0x%08X: %s", h, name)
+
+    def client_name(self, h: int | None) -> str:
+        if h is None:
+            return "unknown"
+        if h == 0:
+            return "the radio itself"
+        if self.api is not None and h == getattr(self.api, "handle", None):
+            return "FlexDV"
+        info = self.__dict__.get("clients", {}).get(h, {})
+        prog = (info.get("program") or "").replace("\x7f", " ").strip()
+        station = (info.get("station") or "").replace("\x7f", " ").strip()
+        if prog:
+            return f"{prog}" + (f" on {station}" if station else "") + f" (0x{h:08X})"
+        return f"client 0x{h:08X} (did not give its name)"
 
     def _on_slice(self, sid: int, kv: dict) -> None:
         s = self.slices.setdefault(sid, SliceState())
@@ -462,19 +501,21 @@ class Waveform:
         now = time.monotonic()
         hist = [t for t in self._filter_fixes.get(sid, []) if now - t < 60]
         letter = chr(ord("A") + sid) if 0 <= sid < 26 else str(sid)
+        who = self.client_name(getattr(self.api, "status_client", None)) if self.api is not None else "unknown"
         if len(hist) >= 4:
-            if now - self._filter_warned.get(sid, 0.0) > 60:
+            last = self._filter_warned.get(sid)
+            if last is None or now - last > 60:
                 self._filter_warned[sid] = now
-                log.warning("another program keeps setting slice %s's filter to %d..%d Hz (the satellite "
-                            "controller or SmartSDR?). %s needs %d..%d Hz on this slice%s: set it there, or "
-                            "stop that program changing the filter.", letter, lo, hi, eng.short, want[0], want[1],
+                log.warning("another program keeps setting slice %s's filter to %d..%d Hz (last change by %s). "
+                            "%s needs %d..%d Hz on this slice%s: set it there, or "
+                            "stop that program changing the filter.", letter, lo, hi, who, eng.short, want[0], want[1],
                             " (downlink: its signal is at +5 kHz in the slice audio)" if sid == self.active_slice
                             else " (uplink: a narrow filter tells its audio apart from the downlink's)")
             return
         hist.append(now)
         self._filter_fixes[sid] = hist
-        log.info("slice %s filter was changed to %d..%d Hz; setting %d..%d Hz again for %s %s", letter, lo, hi,
-                 want[0], want[1], eng.short, "downlink" if sid == self.active_slice and self.split_slice is not None
+        log.info("slice %s filter was changed to %d..%d Hz by %s; setting %d..%d Hz again for %s %s", letter, lo,
+                 hi, who, want[0], want[1], eng.short, "downlink" if sid == self.active_slice and self.split_slice is not None
                  else "uplink" if sid == self.split_slice else "")
 
         async def fix():

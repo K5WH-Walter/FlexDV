@@ -101,8 +101,8 @@ class MockRadio:
         self.next_sid += 2
         return self.next_sid
 
-    def status(self, text: str):
-        self.writer.write(f"S1A2B3C4D|{text}\n".encode())
+    def status(self, text: str, handle: int = 0x1A2B3C4D):
+        self.writer.write(f"S{handle:08X}|{text}\n".encode())
 
     def send_audio(self, stream_id: int, samples: np.ndarray, waveform_port: int):
         pk = vita.AudioPacketizer(stream_id).build(samples)

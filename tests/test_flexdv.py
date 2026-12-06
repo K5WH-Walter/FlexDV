@@ -2508,14 +2508,19 @@ def test_filter_put_back_when_another_program_narrows_it(cfg, caplog):
         n0 = radio.commands.count("filt 0 200 10000")
         radio.status("slice 0 filter_lo=200 filter_hi=10000")          # FlexDV's own: left alone
         await asyncio.sleep(0.1)
+        radio.status("client 0x5E6F7A8B connected local_ptt=0 client_id=ABC program=SAT\x7fController "
+                     "station=Shack\x7fPC", handle=0)
+        await asyncio.sleep(0.1)
         for _ in range(6):                                            # someone keeps narrowing it
-            radio.status("slice 0 filter_lo=300 filter_hi=3000")
+            radio.status("slice 0 filter_lo=300 filter_hi=3000", handle=0x5E6F7A8B)
             await asyncio.sleep(0.7)
         await wf.stop()
         return radio.commands.count("filt 0 200 10000") - n0
     with caplog.at_level(logging.INFO):
         fixes = asyncio.run(go())
     assert fixes == 4 and "keeps setting slice A's filter to 300..3000 Hz" in caplog.text
+    assert "by SAT Controller on Shack PC (0x5E6F7A8B)" in caplog.text
+    assert "radio client 0x5E6F7A8B: SAT Controller on Shack PC" in caplog.text
 
 
 def test_satellite_split_single_stream_drops_nothing():

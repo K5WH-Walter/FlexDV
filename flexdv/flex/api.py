@@ -34,6 +34,7 @@ class FlexApi:
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._status_handlers: list[StatusHandler] = []
+        self.status_client: int | None = None
         self.connected = asyncio.Event()
         self._closed = False
 
@@ -112,17 +113,24 @@ class FlexApi:
             if code:
                 log.warning("command %d failed: %08x %s", seq, code, msg)
         elif kind == "S":
-            _client, _, status = body.partition("|")
+            client, _, status = body.partition("|")
+            # the handle of the client whose command caused this status (0 = the radio itself)
+            try:
+                self.status_client = int(client, 16)
+            except ValueError:
+                self.status_client = None
             name, _, rest = status.partition(" ")
             sep = "#" if name == "gps" else " "
             obj = ""
-            if name in ("slice", "stream"):
+            if name in ("slice", "stream", "client"):
                 obj, _, rest = rest.partition(" ")
             elif name == "display":                 # "display pan 0x40000000 center=..."
                 sub, _, rest = rest.partition(" ")
                 obj, _, rest = rest.partition(" ")
                 name = sub                          # -> name "pan" / "waterfall", obj = id
             kv = parse_kv(rest, sep)
+            if name == "client":                    # "client 0x1234 connected program=..." / "... disconnected"
+                kv["state"] = rest.split(" ", 1)[0]
             for fn in self._status_handlers:
                 try:
                     fn(name, obj, kv)
