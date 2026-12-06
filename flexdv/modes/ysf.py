@@ -81,7 +81,33 @@ class YsfEngine(AmbeEngine):
 
     # ---- transmit --------------------------------------------------------------
     def _fich(self, fi: int, fn: int = 0) -> Y.Fich:
-        return Y.Fich(fi=fi, fn=fn, ft=6, dt=Y.DT_VD2, dgid=int(self._rf("dg_id_tx", 0) or 0) & 0x7F)
+        return Y.Fich(fi=fi, fn=fn, ft=6, dt=self._dt(), dgid=int(self._rf("dg_id_tx", 0) or 0) & 0x7F)
+
+    # ---- VW (Voice Wide): IMBE full rate, the P25 vocoder, done in software -------------
+    _vw_tx = False
+    _imbe_enc = _imbe_dec = None
+    _imbe_silence = None
+
+    def _dt(self) -> int:
+        return Y.DT_VW if self._vw_tx else Y.DT_VD2
+
+    def _imbe(self) -> bool:
+        if self._imbe_enc is not None:
+            return True
+        try:
+            from .imbelib import Vocoder
+            self._imbe_enc, self._imbe_dec = Vocoder(), Vocoder()
+            return True
+        except OSError as e:
+            if time.monotonic() - getattr(self, "_imbe_warned", 0.0) > 60:
+                self._imbe_warned = time.monotonic()
+                log.error("Fusion VW: IMBE vocoder unavailable (%s); transmitting DN", e)
+            return False
+
+    def _vw_payload(self, imbe5: list[bytes]) -> bytes:
+        """Five 20 ms IMBE frames, each with its FEC (18 bytes), as DroidStar and YSF2P25."""
+        from . import p25lib as P
+        return b"".join(Y.bytes_msb(P.imbe_encode(v)) for v in imbe5)
 
     def tx_inverted(self) -> bool:
         mode = str(self._rf("tx_polarity", "auto")).lower()
@@ -98,6 +124,7 @@ class YsfEngine(AmbeEngine):
     def on_tx_start(self) -> None:
         self._tx_ambe, self._fn = [], 0
         self._net, self._net_n = None, 0
+        self._vw_tx = str(self.ctx.config.get("ysf", "voice_mode", default="dn")).lower() == "vw" and self._imbe()
         if self.network_mode:
             cli = self.ctx.net.client("YSF") if getattr(self.ctx, "net", None) else None
             if cli is None or not getattr(cli, "connected", False):
@@ -107,7 +134,7 @@ class YsfEngine(AmbeEngine):
                 return
             self._net = cli
             me = self.ctx.callsign
-            self._net_send(Y.frame(Y.Fich(fi=Y.FI_HEADER, fn=0, ft=6, dt=Y.DT_VD2, dgid=0),
+            self._net_send(Y.frame(Y.Fich(fi=Y.FI_HEADER, fn=0, ft=6, dt=self._dt(), dgid=0),
                                    Y.header_payload("ALL", me)))
             self.status.detail = f"TX {me} -> {self.ctx.config.get('ysf', 'network', 'reflector', default='')}"
             log.info("Fusion network TX %s -> reflector %s:%d", me, cli.host, cli.port)
@@ -121,8 +148,9 @@ class YsfEngine(AmbeEngine):
         hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload(self._dest(), me))
         self.modulator.write(self.mod(Y.bytes_to_symbols(b"\x77" * pre + hdr)))
         self.status.detail = f"TX {me} (DG-ID {self._rf('dg_id_tx', 0)})"
-        log.info("Fusion TX header %s -> %s, DG-ID %s, polarity %s", me, self._dest(), self._rf("dg_id_tx", 0),
-                 "inverted" if self.tx_inverted() else "normal")
+        log.info("Fusion TX header %s -> %s, DG-ID %s, polarity %s, voice %s", me, self._dest(),
+                 self._rf("dg_id_tx", 0), "inverted" if self.tx_inverted() else "normal",
+                 "VW (IMBE full rate)" if self._vw_tx else "DN")
 
     def _rid(self) -> str:
         return (str(self._rf("radio_id", "FLXDV")).upper() + "     ")[:5]
@@ -140,6 +168,10 @@ class YsfEngine(AmbeEngine):
                 5: ("     " + self._rid()).encode("ascii", "replace"), 6: self.DT1}.get(fn, Y.callsign(""))
 
     def _silence49(self) -> bytes:
+        if self._vw_tx:
+            if self._imbe_silence is None:
+                self._imbe_silence = self._imbe_enc.encode(np.zeros(160, dtype=np.float32))
+            return self._imbe_silence
         if self._silence is None:
             s = self._ambe("encode", np.zeros(160, dtype=np.float32))
             if s is not None and len(s) == 7:
@@ -157,10 +189,13 @@ class YsfEngine(AmbeEngine):
     def encode_voice(self, pcm8k: np.ndarray) -> None:
         if self.network_mode and self._net is None:
             return
-        a = self._ambe("encode", pcm8k)
-        if a is None or len(a) != 7:
-            self.diag["ambe_missing"] += 1
-            a = self._silence49()
+        if self._vw_tx:
+            a = self._imbe_enc.encode(pcm8k)
+        else:
+            a = self._ambe("encode", pcm8k)
+            if a is None or len(a) != 7:
+                self.diag["ambe_missing"] += 1
+                a = self._silence49()
         self._tx_ambe.append(a)
         if len(self._tx_ambe) == 5:
             self._send_vd2()
@@ -168,11 +203,12 @@ class YsfEngine(AmbeEngine):
     def _send_vd2(self) -> None:
         ambe, self._tx_ambe = self._tx_ambe[:5], self._tx_ambe[5:]
         if self._net is not None:
-            fich = Y.Fich(fi=Y.FI_COMM, fn=self._fn, ft=6, dt=Y.DT_VD2, dgid=0)
+            fich = Y.Fich(fi=Y.FI_COMM, fn=self._fn, ft=6, dt=self._dt(), dgid=0)
             dch = {0: Y.callsign("ALL"), 1: Y.callsign(self.ctx.callsign)}.get(self._fn, self._dch_for(self._fn))
-            self._net_send(Y.frame(fich, Y.vd2_payload(dch, ambe)))
+            self._net_send(Y.frame(fich, self._vw_payload(ambe) if self._vw_tx else Y.vd2_payload(dch, ambe)))
         else:
-            f = Y.frame(self._fich(Y.FI_COMM, self._fn), Y.vd2_payload(self._dch_for(self._fn), ambe))
+            payload = self._vw_payload(ambe) if self._vw_tx else Y.vd2_payload(self._dch_for(self._fn), ambe)
+            f = Y.frame(self._fich(Y.FI_COMM, self._fn), payload)
             self.modulator.write(self.mod(Y.bytes_to_symbols(f)))
         self._fn = (self._fn + 1) % 7
 
@@ -182,7 +218,7 @@ class YsfEngine(AmbeEngine):
                 if self._tx_ambe:
                     self._tx_ambe += [self._silence49()] * (5 - len(self._tx_ambe))
                     self._send_vd2()
-                self._net_send(Y.frame(Y.Fich(fi=Y.FI_TERM, fn=0, ft=6, dt=Y.DT_VD2, dgid=0),
+                self._net_send(Y.frame(Y.Fich(fi=Y.FI_TERM, fn=0, ft=6, dt=self._dt(), dgid=0),
                                        Y.header_payload("ALL", self.ctx.callsign)), end=True)
                 log.info("Fusion network TX ended: %d frames sent", self._net_n)
                 self._net = None
@@ -257,8 +293,28 @@ class YsfEngine(AmbeEngine):
             self.status.signal_quality = 1.0
             for a in ambe:
                 self._queue_decode(a)
+        elif fich.fi == Y.FI_COMM and fich.dt == Y.DT_VW:
+            self._vw_frame(fich, payload, pol)
         elif fich.fi == Y.FI_TERM:
             self._end_over()
+
+    def _vw_frame(self, fich, payload: np.ndarray, pol) -> None:
+        """VW: five IMBE frames (18 bytes each) - except the first frame of a 2-frame
+        superframe (FN 0, FT 1), which carries data and two voice frames (MMDVMHost)."""
+        from . import p25lib as P
+        d = self.diag
+        if self.status.state != "rx":
+            d["late_entry"] += 1
+            self._start_over("" if pol is not None else self._net_src, "", fich.dgid)
+        bits = (np.asarray(payload) > 0).astype(np.uint8)
+        first = 3 if (fich.fn == 0 and fich.ft == 1) else 0
+        d["voice_frames"] += 1
+        d["vw_frames"] = d.get("vw_frames", 0) + 1
+        self._over_frames += 1
+        self.status.signal_quality = 1.0
+        for k in range(first, 5):
+            v, _ = P.imbe_decode(bits[144 * k:144 * (k + 1)])
+            self._queue_decode(v)
 
     def _end_over(self) -> None:
         d = self.diag
@@ -302,7 +358,10 @@ class YsfEngine(AmbeEngine):
                 self.diag["late_drops"] += 1
                 continue
             t0 = time.monotonic()
-            pcm = self._ambe("decode", ambe)
+            if len(ambe) == 11:                     # VW: IMBE, in software
+                pcm = self._imbe_dec.decode(ambe) if self._imbe() else None
+            else:
+                pcm = self._ambe("decode", ambe)
             self._dec_times.append(time.monotonic() - t0)
             if pcm is None:
                 self.diag["ambe_missing"] += 1

@@ -175,7 +175,7 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   (`net/lists.py`), cached on disk, with a built-in copy for when there is no internet.
 - **YSF**: done for RF DN mode (v0.5.0). `modes/ysflib.py` (FICH, CSD, DCH and VCH, verified
   byte-for-byte against compiled MMDVM_CM YSF2DMR code), `modes/ysf.py` (C4FM RRC 0.2 engine).
-  Network: YSF reflectors, receive and transmit. VW (full-rate) mode is next.
+  Network: YSF reflectors, receive and transmit. VW (Voice Wide, IMBE full rate) transmit and receive (v0.18.0).
 - **NXDN**: done for RF 4800 / 6.25 kHz (v0.6.0). `modes/nxdnlib.py` (LICH, SACCH, FACCH1,
   VCH with Golay + PRNG, scrambler; checked byte-for-byte against compiled MMDVMHost),
   `modes/nxdn.py` (2400 sym/s, RRC 0.2 + MMDVM sinc). Network: NXDN reflectors, receive and transmit.

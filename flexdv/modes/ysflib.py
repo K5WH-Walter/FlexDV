@@ -29,6 +29,7 @@ WHITENING = bytes((147, 215, 81, 33, 156, 47, 108, 208, 239, 15, 248, 61, 241, 1
 SYNC = bytes((0xD4, 0x71, 0xC9, 0x63, 0x4D))
 FI_HEADER, FI_COMM, FI_TERM = 0, 1, 2
 DT_VD2 = 2
+DT_VW = 3                       # Voice FR ("VW", Voice Wide): IMBE full rate, as P25
 FRAME_SYMBOLS = 480
 SYNC_SYMBOLS = 20
 CALL_LEN = 10

@@ -131,6 +131,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "ysf": {
         "operation": "rf",
+        "voice_mode": "dn",             # transmit: dn (AMBE+2 2450, the stick) | vw (IMBE 4400, software)
         "rf": {"dg_id_tx": 0, "dg_id_rx": 0, "access": "simplex", "repeater_offset_khz": 0,
                "radio_id": "FLXDV",     # 5-character Fusion radio ID
                "offset_hz": 5000, "dial_is_channel": True,
@@ -320,6 +321,8 @@ class Config:
 
 def validate(c: dict) -> list[str]:
     errs: list[str] = []
+    if c.get("ysf", {}).get("voice_mode", "dn") not in ("dn", "vw"):
+        errs.append("Fusion voice mode must be dn or vw.")
     st = c.get("station", {})
     if "callsign" in st and st["callsign"] and (len(st["callsign"]) > 9 or not st["callsign"].replace("/", "").isalnum()):
         errs.append("Callsign must be letters/digits (max 9).")

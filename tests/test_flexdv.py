@@ -3342,3 +3342,74 @@ def test_transmit_timing_report_flags_delays_longer_than_the_head_start(cfg, cap
     with caplog.at_level("INFO"):
         wf._report_tx_jitter("YSF")
     assert "1 time(s) longer than the head start" in caplog.text
+
+
+def test_ysf_vw_rf_loopback_and_frame_layout(cfg):
+    """Fusion VW (Voice Wide): five IMBE frames per frame with P25's FEC, DT 3 in the FICH;
+    received and decoded through the IMBE vocoder, DN still received as before."""
+    from flexdv.dsp import FmSubcarrier
+    from flexdv.modes import p25lib as P
+    from flexdv.modes import ysflib as Y
+    from flexdv.modes.ysf import YsfEngine
+    cfg.update({"station": {"callsign": "K5WH"}, "ysf": {"voice_mode": "vw"}})
+    ctx = WaveformContext(cfg)
+    ctx.ambe = _FakeYsfAmbe()
+    tx = YsfEngine(ctx)
+    tx._imbe_enc = tx._imbe_dec = _FakeImbe()
+    tx.start_tx()
+    parts = []
+    for _ in range(50):
+        tx.encode_voice(np.zeros(160, np.float32))
+        parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    tx.end_tx()
+    parts.append(tx.modulator.read(len(tx.modulator), pad=False))
+    bb = np.concatenate(parts)
+    assert ctx.ambe.dev.n == 0                         # the AMBE stick was not used
+    # frame layout: VCH k = the P25 IMBE coding of frame k at byte 18k of the payload
+    f = Y.frame(tx._fich(Y.FI_COMM, 0), tx._vw_payload([_FakeImbe.frame(i) for i in range(5)]))
+    fich, _ = Y.fich_decode(Y.bits_msb(f[5:30]).astype(np.float32) * 2 - 1)
+    assert fich.dt == Y.DT_VW and fich.ft == 6
+    assert f[30 + 18:30 + 36] == Y.bytes_msb(P.imbe_encode(_FakeImbe.frame(1)))
+    # through the air
+    x = np.interp(np.arange(len(bb)) - 0.3, np.arange(len(bb)), bb)
+    fm = FmSubcarrier(fc=5150.0, hz_per_unit=1800.0, amp=0.5)
+    y = np.concatenate([np.zeros(3000, np.float32), np.real(fm.modulate_iq(x)).astype(np.float32),
+                        np.zeros(6000, np.float32)])
+    y = (y + 0.05 * np.random.default_rng(2).standard_normal(len(y))).astype(np.float32)
+    rctx = WaveformContext(cfg)
+    rctx.ambe = _FakeYsfAmbe()
+    rx = YsfEngine(rctx)
+    fake = _FakeImbe()
+    rx._imbe_enc = rx._imbe_dec = fake
+    for i in range(0, len(y), 128):
+        rx.demodulate(rx.shape_rx(y[i:i + 128]))
+    rx.flush_decoder()
+    assert fake.decoded == [_FakeImbe.frame(i) for i in range(1, 51)]
+    assert rx.diag["vw_frames"] == 10 and rx.status.last_heard == "K5WH" and rx.status.state == "idle"
+
+
+def test_ysf_vw_network_frames(cfg):
+    from flexdv.modes import ysflib as Y
+    from flexdv.modes.ysf import YsfEngine
+    from flexdv.net.links import YsfReflector
+    cfg.update({"station": {"callsign": "K5WH"}, "ysf": {"operation": "network", "voice_mode": "vw"}})
+    sent = []
+    cli = YsfReflector("K5WH", "127.0.0.1")
+    cli.state, cli.transport = "linked", object()
+    cli._send = sent.append
+    ctx = WaveformContext(cfg)
+    ctx.net = _FakeNet(cli)
+    tx = YsfEngine(ctx)
+    tx._imbe_enc = tx._imbe_dec = _FakeImbe()
+    tx.start_tx()
+    for _ in range(10):
+        tx.encode_voice(np.zeros(160, np.float32))
+    tx.end_tx()
+    assert len(sent) == 4                              # header, 2 voice frames, terminator
+    rx = YsfEngine(WaveformContext(cfg))
+    fake = _FakeImbe()
+    rx._imbe_enc = rx._imbe_dec = fake
+    for p in sent:
+        rx.net_ysf(p[35:155], p[14:24].decode().strip(), bool(p[34] & 1))
+    rx.flush_decoder()
+    assert fake.decoded == [_FakeImbe.frame(i) for i in range(1, 11)] and rx.status.state == "idle"

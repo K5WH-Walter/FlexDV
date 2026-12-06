@@ -264,8 +264,9 @@
   <div class="card">
     <h2>System Fusion (YSF)</h2>
     <div class="seg" data-op="ysf"></div>
+    <div class="grid"><label title="DN: the usual mode, AMBE+2 at 2450 bit/s on the AMBE stick, about half the voice bits protected. VW (Voice Wide): IMBE at 4400 bit/s, every bit protected - clearer audio and better on a weak path; done in software here. Receive takes either.">Voice mode (transmit)<select data-k="ysf.voice_mode"><option value="dn">DN (standard)</option><option value="vw">VW (Voice Wide, full rate)</option></select></label></div>
     <div data-show="ysf:rf">
-      <p class="hint">Through the transverter to another Fusion radio (DN mode), a repeater or a hotspot. For radio-to-radio, leave both DG-IDs at 0. Many hotspots pick the room by DG-ID.</p>
+      <p class="hint">Through the transverter to another Fusion radio (DN or VW mode), a repeater or a hotspot. For radio-to-radio, leave both DG-IDs at 0. Many hotspots pick the room by DG-ID.</p>
       <div class="grid">
         <label title="0 talks to every Fusion radio. A hotspot or repeater may use DG-ID to choose a room or network.">DG-ID transmit<input data-k="ysf.rf.dg_id_tx" data-pick="dgid" type="number" min="0" max="99"></label>
         <label title="0 hears every station.">DG-ID receive<input data-k="ysf.rf.dg_id_rx" data-pick="dgid" type="number" min="0" max="99"></label>
