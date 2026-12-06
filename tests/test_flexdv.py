@@ -3575,3 +3575,28 @@ def test_dmr_repeater_head_start_keeps_the_burst_timing(cfg, monkeypatch):
         res.append(100.0 + st["sched"][0] - st["b0"])
     d = (res[1] - res[0]) % 0.060                    # same 60 ms grid (the first burst may be later)
     assert min(d, 0.060 - d) < 2 / 24000
+
+
+def test_filter_sweep_trusts_an_accepted_filt_command(cfg, caplog):
+    """K5WH v0.18.11: the radio took 'filt 0 200 10000' without sending a filter status back;
+    FlexDV's stored 300..3000 made its own 3 s check 'fix' the filter four times a minute."""
+    import logging
+    from flexdv.modes.dmr import DmrEngine
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=436.888000 in_use=1 "
+                     "filter_lo=300 filter_hi=3000")
+        await asyncio.sleep(0.5)                  # FlexDV opens the filter; no status comes back
+        n0 = radio.commands.count("filt 0 200 10000")
+        await asyncio.sleep(7.0)                  # two sweeps
+        await wf.stop()
+        return radio.commands.count("filt 0 200 10000") - n0
+    with caplog.at_level(logging.INFO):
+        extra = asyncio.run(go())
+    assert extra == 0 and "was changed to 300..3000" not in caplog.text

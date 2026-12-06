@@ -56,6 +56,7 @@ class SliceState:
     agc_threshold: str = ""
     rep_lo: str = ""          # filter as last reported by the radio (never frozen)
     rep_hi: str = ""
+    rep_by: int | None = None # client whose command the last filter status answered
     offset_dir: str = ""
     offset_mhz: str = ""
     tx_offset: str = ""
@@ -430,6 +431,7 @@ class Waveform:
                 s.filter_lo, s.filter_hi = kv.get("filter_lo", s.filter_lo), kv.get("filter_hi", s.filter_hi)
             lo_hi = (kv.get("filter_lo", s.rep_lo), kv.get("filter_hi", s.rep_hi))
             s.rep_lo, s.rep_hi = lo_hi
+            s.rep_by = getattr(self.api, "status_client", None)     # whose command this status answers
             if sid == self.active_slice or sid == self.split_slice:
                 log.info("slice %d filter now %s .. %s Hz", sid, *lo_hi)
             # a status that also changes the mode is followed by FlexDV's own setup; one
@@ -501,7 +503,8 @@ class Waveform:
         now = time.monotonic()
         hist = [t for t in self._filter_fixes.get(sid, []) if now - t < 60]
         letter = chr(ord("A") + sid) if 0 <= sid < 26 else str(sid)
-        who = self.client_name(getattr(self.api, "status_client", None)) if self.api is not None else "unknown"
+        st = self.slices.get(sid)
+        who = self.client_name(getattr(st, "rep_by", None)) if st is not None else "unknown"
         if len(hist) >= 4:
             last = self._filter_warned.get(sid)
             if last is None or now - last > 60:
@@ -520,7 +523,9 @@ class Waveform:
 
         async def fix():
             await asyncio.sleep(0.5)
-            await self.api.command(f"filt {sid} {want[0]} {want[1]}")
+            code, _ = await self.api.command(f"filt {sid} {want[0]} {want[1]}")
+            if not code:
+                self._filter_accepted(sid, want[0], want[1])
         asyncio.ensure_future(fix())
 
     # ---- satellite split: receive one slice (downlink), transmit another (uplink) ----
@@ -1081,6 +1086,7 @@ class Waveform:
             log.warning("slice %d filter %d..%d refused: %08x %s", sid, lo, hi, code, msg)
         else:
             log.info("slice %d filter set to %d..%d Hz for %s", sid, lo, hi, eng.short)
+            self._filter_accepted(sid, lo, hi)
 
     def _on_interlock(self, kv: dict) -> None:
         state = kv.get("state")
@@ -1147,6 +1153,15 @@ class Waveform:
                              "ready": False, "t": time.monotonic()}
                 asyncio.ensure_future(self._dup_key())
             eng.start_tx()
+
+    def _filter_accepted(self, sid: int, lo: int, hi: int) -> None:
+        """K5WH v0.18.11: the radio took FlexDV's filt command but sent no filter status back,
+        so FlexDV kept the old 300..3000 Hz it had stored and its own 3 s check 'put it back'
+        four times a minute - blaming 'another program' (and then 'the radio itself': the
+        handle of whatever status came last).  An accepted command is the new filter."""
+        st = self.slices.get(sid)
+        if st is not None:
+            st.rep_lo, st.rep_hi, st.rep_by = str(lo), str(hi), getattr(self.api, "handle", None)
 
     def _filter_sweep(self) -> None:
         """Every few seconds: is the filter on FlexDV's slices still what the mode needs?"""
