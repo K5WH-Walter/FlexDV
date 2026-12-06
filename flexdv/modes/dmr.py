@@ -465,8 +465,14 @@ class DmrEngine(AmbeEngine):
         now = time.monotonic()
         p = st["p"]
         st["p"] = p + n
-        if len(st["b"]) < 400:
-            st["b"].append(now - p / FS)          # earliest arrival ~ the radio's sample clock
+        if getattr(self, "in_lead", False):
+            # head start: these answers run ahead of the radio's packets, so they say nothing
+            # about its clock; our samples still play out in order, one per sample
+            st["lead"] = st.get("lead", 0) + n
+        elif len(st["b"]) < 400:
+            # earliest arrival ~ the radio's sample clock; the head start puts our samples
+            # that far ahead of the packet that asked for them
+            st["b"].append(now - (p - st.get("lead", 0)) / FS)
         out = np.zeros(n, dtype=np.complex64)
         d0 = (len(RRC_DMR) - 1) // 2
         if st["P"] is None:

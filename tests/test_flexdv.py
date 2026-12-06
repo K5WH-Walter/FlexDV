@@ -3538,3 +3538,35 @@ def test_dmr_repeater_slot_vote_overrides_a_bad_cach(cfg):
     assert e._vote_slot(t, 2) == 1
     assert e._vote_slot(t + 0.030, 2) == 2    # the next one is fine
     assert e._vote_slot(20.0, 2) == 2         # a new downlink later: votes start again
+
+
+def test_dmr_repeater_head_start_keeps_the_burst_timing(cfg, monkeypatch):
+    """K5WH v0.18.8: overs answered 100-160 ms late with no head start lost the repeater.
+    A head start puts our samples ahead of the radio's packets; the bursts must still play
+    at the same moment (the radio plays our samples in order, one per sample)."""
+    import numpy as np
+    import flexdv.modes.dmr as M
+    res = []
+    for lead in (0, 38):
+        T = [100.0]
+        monkeypatch.setattr(M.time, "monotonic", lambda: T[0])
+        cfg.update({"station": {"dmr_id": 3106001},
+                    "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 15.0}}})
+        e, _ = _rpt_engine(cfg)
+        e._t_ref, e._t_ref_seen = 99.95, 99.95
+        e._rxlog.append((99.95, 0))
+        e.transmitting = True
+        e.on_tx_start()
+        for j in range(40):
+            T[0] = 100.0 + j * 128 / 24000
+            e.tx_packet(np.zeros(128, np.float32))
+            if j == 0 and lead:
+                e.in_lead = True
+                for _ in range(lead):
+                    e.tx_packet(np.zeros(128, np.float32))
+                e.in_lead = False
+        st = e._tdma
+        # when the first burst plays: radio started playing our sample 0 at 100.0
+        res.append(100.0 + st["sched"][0] - st["b0"])
+    d = (res[1] - res[0]) % 0.060                    # same 60 ms grid (the first burst may be later)
+    assert min(d, 0.060 - d) < 2 / 24000

@@ -300,7 +300,10 @@ class Waveform:
             self.raw_capture.append((time.monotonic(), datagram, "out"))
         self._vita.transport.sendto(datagram)
         if direction != "rx" and self._lead_left and engine.transmitting and not engine._tx_ending \
-                and (self._dup is None or self._dup["ready"]) and getattr(engine, "_tdma", None) is None:
+                and (self._dup is None or self._dup["ready"]):
+            # (DMR on a repeater's timing too: K5WH v0.18.8 - every over whose microphone packets
+            # were answered 100-160 ms late with no head start lost the repeater or came back on
+            # the other slot; every over answered within about 10 ms went through clean.)
             # Head start: the radio holds only what we have answered, so a late batch of its
             # packets left it without signal and it patched the gap - a jump in the transmitted
             # samples that loses an MMDVM repeater's Fusion/DMR lock and D-STAR's bit timing.
@@ -308,9 +311,13 @@ class Waveform:
             n, self._lead_left = self._lead_left, 0
             self._lead_sent = n * len(samples)
             gain = 10 ** (self.ctx.config.get("radio", "tx_level_db", default=0.0) / 20)
-            for _ in range(n):
-                extra = engine.tx_packet(np.zeros(len(samples), dtype=np.float32)) * gain
-                self._vita.transport.sendto(pz.build(extra))
+            engine.in_lead = True
+            try:
+                for _ in range(n):
+                    extra = engine.tx_packet(np.zeros(len(samples), dtype=np.float32)) * gain
+                    self._vita.transport.sendto(pz.build(extra))
+            finally:
+                engine.in_lead = False
             log.info("%s transmit head start: %d packets (%.0f ms) sent ahead", engine.short, n,
                      1000 * n * len(samples) / 24000)
 
