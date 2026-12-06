@@ -34,7 +34,9 @@ FS = 24000.0
 PRE_SYMS = 54                  # burst symbols before the centre sync / EMB
 FRAME_SAMPLES = D.FRAME_SYMS * SPS          # 1440: one TDMA frame (60 ms)
 WAKEUP_BURSTS = 12             # BS_Dwn_Act CSBKs per wake-up press (60 ms each)
-TIMING_VALID_S = 1.5           # repeater downlink heard this recently: its slot timing still holds
+TIMING_VALID_S = 0.4           # repeater downlink heard this recently: its slot timing still holds
+# (K5WH v0.18.7: keyed 1.0-1.6 s after the downlink was last heard, three overs never reached the
+# repeater at all - it had already stopped transmitting.  Key straight on only while it is live.)
 # (K5WH v0.18.3: keyed with the downlink 2.5 s old, the repeater had gone quiet before our first
 # burst arrived - its transmitter stays up only about 3 s - and both such overs were not relayed)
 CAL_STEP_MS = 2.5              # timing search step (MMDVM's inbound window is ~3.7 ms wide)
@@ -641,6 +643,11 @@ class DmrEngine(AmbeEngine):
         if c is None or c.get("end") is None:
             return
         if src == c["src"]:
+            if slot is not None and slot != self._ts() and not self._slot_move_ok(c["off"], slot):
+                self._cal = None
+                self._cal_fails = 0
+                self._relay_result(c["off"], True, feat=c.get("feat"))
+                return
             if slot is not None and slot != self._ts():
                 # The first sign of us after unkey is the repeater's own RF repeat: it ends
                 # about 0.2 s before the copy that K5WH's gateway sends back from the network
@@ -658,6 +665,7 @@ class DmrEngine(AmbeEngine):
                 return
             self._cal = None
             self._cal_fails = 0
+            self._other_slot_seen = None
             self._relay_result(c["off"], True, feat=c.get("feat"))
             mon = getattr(self, "_last_mon_delay", None)
             if mon is not None:
@@ -670,6 +678,23 @@ class DmrEngine(AmbeEngine):
             log.info("DMR repeater repeated our transmission: timing %.1f ms works, saved", c["off"])
         else:
             self._cal_fail(f"it repeated ID {src} instead")
+
+    def _slot_move_ok(self, off: float, slot: int) -> bool:
+        """K5WH v0.18.7: at 15 ms the repeater took every over on slot 2, but one RF repeat
+        was lost mid-over and the gateway's network copy on slot 1 was then the first thing
+        heard, so FlexDV moved to 45 ms.  Move only with automatic timing on, and only when
+        two overs in a row at this timing pointed at the other slot."""
+        prev = getattr(self, "_other_slot_seen", None)
+        self._other_slot_seen = (round(off, 2), slot)
+        if not bool(self._rf("tx_timing_auto", True)):
+            log.info("DMR: our ID showed on timeslot %d after this over (the repeater's RF repeat or the "
+                     "gateway's network copy); timing %.1f ms stays (automatic timing is off)", slot, off)
+            return False
+        if prev != (round(off, 2), slot):
+            log.info("DMR: our ID showed on timeslot %d after this over; timing %.1f ms stays unless the "
+                     "next over at it shows the same", slot, off)
+            return False
+        return True
 
     def _cal_fail(self, why: str) -> None:
         c, self._cal = self._cal, None

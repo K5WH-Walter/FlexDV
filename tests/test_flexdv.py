@@ -3490,10 +3490,16 @@ def test_dmr_repeater_first_slot_seen_is_where_we_landed(cfg, monkeypatch):
     e._cal_evidence(3106001, 2)                      # RF on our slot first...
     e._cal_evidence(3106001, 1)                      # ...then the network copy: ignored
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 15.0 and e._cal is None
-    e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
-    e._cal_evidence(3106001, 1)                      # RF on the other slot first
-    e._cal_evidence(3106001, 2)
+    for _ in range(2):                               # twice in a row on the other slot
+        e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
+        e._cal_evidence(3106001, 1)
+        e._cal_evidence(3106001, 2)
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 45.0
+    cfg.update({"dmr": {"rf": {"tx_timing_ms": 15.0, "tx_timing_auto": False}}})
+    for _ in range(3):                               # automatic timing off: never moves
+        e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
+        e._cal_evidence(3106001, 1)
+    assert cfg.get("dmr", "rf", "tx_timing_ms") == 15.0
 
 
 def test_dmr_repeater_rebases_an_unsteady_transmit_clock(cfg, monkeypatch, caplog):
