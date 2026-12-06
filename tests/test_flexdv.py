@@ -2058,6 +2058,7 @@ def test_dmr_repeater_self_monitor_and_relay_log(cfg, monkeypatch, caplog):
     assert e._last_mon_delay is not None and abs(e._last_mon_delay) < 1
     assert "bursts seen in the receive stream" in caplog.text
     assert "YES, the repeater relayed us" in caplog.text and e.diag["relayed"] == "1/1"
+    assert "DMR over timing: burst at sample" in caplog.text
 
 
 def test_dmr_repeater_self_monitor_corrects_timing_in_one_press(cfg, monkeypatch):
@@ -3454,3 +3455,23 @@ def test_ysf_vw_network_frames(cfg):
         rx.net_ysf(p[35:155], p[14:24].decode().strip(), bool(p[34] & 1))
     rx.flush_decoder()
     assert fake.decoded == [_FakeImbe.frame(i) for i in range(1, 11)] and rx.status.state == "idle"
+
+
+def test_dmr_repeater_keeps_a_timing_that_works_half_the_time(cfg):
+    """K5WH v0.18.2: 45 ms was relayed on 4 of 8 overs, then two misses in a row moved it."""
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "tx_timing_ms": 45.0, "tx_timing_locked": True}}})
+    e, _ = _rpt_engine(cfg)
+    feat = {"tx_phase": 10.0, "rx_tx_phase": 3.0, "ref_rx_phase": 50.0, "pkt": 128,
+            "spread_ms": 0.1, "age_ms": 300.0, "first_ms": 275.0}
+    for ok in (True, False, True, True, False, False, False):
+        e._cal = {"src": 3106001, "off": 45.0, "end": 1.0, "feat": feat}
+        if ok:
+            e._cal_evidence(3106001, 2)
+        else:
+            e._cal_fail("it went quiet")
+    assert cfg.get("dmr", "rf", "tx_timing_ms") == 45.0 and cfg.get("dmr", "rf", "tx_timing_locked")
+    for _ in range(4):                                   # 3 of 11: below a third, search again
+        e._cal = {"src": 3106001, "off": 45.0, "end": 1.0}
+        e._cal_fail("it went quiet")
+    assert cfg.get("dmr", "rf", "tx_timing_ms") == 47.5

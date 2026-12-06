@@ -218,6 +218,7 @@ class DmrEngine(AmbeEngine):
         # repeater diagnostics: did the repeater relay each over, and can we see our own bursts
         # in the receive stream while transmitting (and when they really went out)?
         self._relays: list[tuple[float, bool]] = []     # (timing ms, relayed) this session
+        self._relay_feat: list[tuple[bool, dict]] = []   # what each over's timing looked like
         self._mon: DmrBurstDemod | None = None
         self._mon_rms: list[float] = []
         self._pol: bool | None = None          # True = station heard is inverted vs MMDVM levels
@@ -477,6 +478,19 @@ class DmrEngine(AmbeEngine):
             k = math.ceil((p + n + 2 * d0 - p0) / FRAME_SAMPLES)
             st["P"] = p0 + k * FRAME_SAMPLES
             st["b0"] = b
+            # what could differ between key-ups that work and key-ups that don't (K5WH: a fixed
+            # timing was relayed about half the time): where the burst falls in the radio's
+            # transmit packets, and how the receive and transmit packet streams line up
+            rxb = min(t - m / FS for t, m in self._rxlog) if self._rxlog else None
+            st["feat"] = {
+                "tx_phase": float(st["P"] % n) if n else 0.0,
+                "rx_tx_phase": float(((b - rxb) * FS) % n) if rxb is not None and n else None,
+                "ref_rx_phase": float(((st["t_ref"] - rxb) * FS) % n) if rxb is not None and n else None,
+                "pkt": n,
+                "spread_ms": 1000 * (bs[len(bs) // 2] - b),
+                "age_ms": 1000 * (now - st["t_ref"]),
+                "first_ms": 1000 * (now - st["t0"]),
+            }
         while st["P"] - d0 < p + n + FRAME_SAMPLES:
             if st["q"]:
                 arr = self._render(st["q"].popleft())
@@ -563,8 +577,18 @@ class DmrEngine(AmbeEngine):
             log.info("DMR self-monitor: %+.1f ms from the target %+.1f ms: timing corrected %.1f -> %.1f ms "
                      "for the next key-up", err, target, st["off"], off)
 
-    def _relay_result(self, off: float, ok: bool, why: str = "") -> None:
+    def _relay_result(self, off: float, ok: bool, why: str = "", feat: dict | None = None) -> None:
         self._relays.append((off, ok))
+        if feat:
+            self._relay_feat.append((ok, feat))
+            log.info("DMR over timing: burst at sample %.0f of the %d-sample transmit packet, receive/transmit "
+                     "packet streams %s apart, downlink burst at sample %s of a receive packet, transmit clock "
+                     "spread %.1f ms, downlink %.0f ms old, first voice %.0f ms after key-up",
+                     feat["tx_phase"], feat["pkt"],
+                     "?" if feat["rx_tx_phase"] is None else f"{feat['rx_tx_phase']:.0f} samples",
+                     "?" if feat["ref_rx_phase"] is None else f"{feat['ref_rx_phase']:.0f}",
+                     feat["spread_ms"], feat["age_ms"], feat["first_ms"])
+            self._compare_features()
         n_ok = sum(1 for _, k in self._relays if k)
         same = [k for o, k in self._relays if abs(o - off) < 0.05]
         self.diag["relayed"] = f"{n_ok}/{len(self._relays)}"
@@ -574,6 +598,23 @@ class DmrEngine(AmbeEngine):
                  f" ({why})" if why and not ok else "", n_ok, len(self._relays), off, sum(same), len(same),
                  f"; self-monitor: landed {mon:+.1f} ms from our slot" if mon is not None else "")
 
+    def _compare_features(self) -> None:
+        """With both outcomes on record, show which measured quantity separates them."""
+        yes = [f for k, f in self._relay_feat if k]
+        no = [f for k, f in self._relay_feat if not k]
+        if len(yes) < 2 or len(no) < 2:
+            return
+        parts = []
+        for key, circ in (("tx_phase", True), ("rx_tx_phase", True), ("ref_rx_phase", True),
+                          ("spread_ms", False), ("age_ms", False), ("first_ms", False)):
+            a = [f[key] for f in yes if f.get(key) is not None]
+            b = [f[key] for f in no if f.get(key) is not None]
+            if not a or not b:
+                continue
+            fmt = (lambda v: ",".join(f"{x:.0f}" for x in v))
+            parts.append(f"{key} relayed [{fmt(a[-8:])}] vs not [{fmt(b[-8:])}]")
+        log.info("DMR relay comparison (%d relayed, %d not): %s", len(yes), len(no), "; ".join(parts))
+
     # timing search: did the repeater repeat us?
     def _cal_evidence(self, src: int, slot: int | None) -> None:
         c = self._cal
@@ -582,7 +623,7 @@ class DmrEngine(AmbeEngine):
         if src == c["src"]:
             self._cal = None
             self._cal_fails = 0
-            self._relay_result(c["off"], True)
+            self._relay_result(c["off"], True, feat=c.get("feat"))
             if slot is not None and slot != self._ts():
                 off = (c["off"] + 30.0) % 60.0
                 self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
@@ -604,11 +645,16 @@ class DmrEngine(AmbeEngine):
         c, self._cal = self._cal, None
         if c is None:
             return
-        self._relay_result(c["off"], False, why)
+        self._relay_result(c["off"], False, why, feat=c.get("feat"))
         self._cal_fails += 1
         locked = bool(self._rf("tx_timing_locked"))
-        if locked and self._cal_fails < 2:
-            log.info("DMR repeater did not repeat our transmission (%s); timing %.1f ms stays (locked)", why, c["off"])
+        same = [k for o, k in self._relays if abs(o - c["off"]) < 0.05]
+        if locked and (sum(same) / len(same) >= 0.34 or len(same) < 4) and \
+                (self._cal_fails < 2 or sum(same) > 0):
+            # K5WH: a fixed timing was relayed about half the time; two misses in a row then
+            # threw away a timing that works.  Keep it while it works on a third of the overs.
+            log.info("DMR repeater did not repeat our transmission (%s); timing %.1f ms stays (locked: "
+                     "relayed on %d of %d overs at it)", why, c["off"], sum(same), len(same))
             return
         if not bool(self._rf("tx_timing_auto", True)):
             log.info("DMR repeater did not repeat our transmission (%s); automatic timing is off", why)
@@ -764,7 +810,8 @@ class DmrEngine(AmbeEngine):
             for _ in range(2):
                 self._tdma["q"].append(D.data_burst(self._lc, self._cc, D.DT_TERMINATOR_WITH_LC))
             self._tdma["ending"] = True
-            self._cal = {"src": self._lc.src, "off": self._tdma["off"], "end": None}
+            self._cal = {"src": self._lc.src, "off": self._tdma["off"], "end": None,
+                         "feat": self._tdma.get("feat")}
             self._lc = None
             return
         for _ in range(2):
