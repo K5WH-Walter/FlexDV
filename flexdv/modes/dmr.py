@@ -34,7 +34,9 @@ FS = 24000.0
 PRE_SYMS = 54                  # burst symbols before the centre sync / EMB
 FRAME_SAMPLES = D.FRAME_SYMS * SPS          # 1440: one TDMA frame (60 ms)
 WAKEUP_BURSTS = 12             # BS_Dwn_Act CSBKs per wake-up press (60 ms each)
-TIMING_VALID_S = 2.5           # repeater downlink heard this recently: its slot timing still holds
+TIMING_VALID_S = 1.5           # repeater downlink heard this recently: its slot timing still holds
+# (K5WH v0.18.3: keyed with the downlink 2.5 s old, the repeater had gone quiet before our first
+# burst arrived - its transmitter stays up only about 3 s - and both such overs were not relayed)
 CAL_STEP_MS = 2.5              # timing search step (MMDVM's inbound window is ~3.7 ms wide)
 RAMP = 12                      # samples of RF ramp at each end of a repeater-mode burst
 
@@ -468,8 +470,17 @@ class DmrEngine(AmbeEngine):
         if st["P"] is None:
             if len(st["b"]) < 20 or not st["q"]:
                 return out                       # no RF until the burst timing is set
-            b = min(st["b"])
             bs = sorted(st["b"])
+            if bs[len(bs) // 10] - bs[0] > 0.002 and st.setdefault("rebase", 0) < 3:
+                # K5WH v0.18.3: one over had the earliest packet 10 ms ahead of the 10th and
+                # 51 ms ahead of the median (the mic stream stalled at key-up) and was not
+                # relayed.  Start the clock again from the packets after the stall.
+                st["rebase"] += 1
+                log.info("DMR repeater TX: transmit clock unsteady at key-up (earliest packet %.1f ms ahead of "
+                         "the 10th): measuring it again", 1000 * (bs[len(bs) // 10] - bs[0]))
+                st["b"] = []
+                return out
+            b = bs[0]
             log.info("DMR repeater TX timing basis: downlink reference %.0f ms old, transmit clock from %d "
                      "packets (earliest vs median arrival %.1f ms, vs 10th %.1f ms), first voice %.0f ms after key-up",
                      1000 * (now - st["t_ref"]), len(bs), 1000 * (bs[len(bs) // 2] - b),
@@ -621,14 +632,15 @@ class DmrEngine(AmbeEngine):
         if c is None or c.get("end") is None:
             return
         if src == c["src"]:
+            if slot is not None and slot != self._ts():
+                # K5WH v0.18.3: our ID also showed on the other slot on overs the repeater
+                # relayed on ours, and moving 30 ms each time bounced 15 <-> 45 ms.  Only move
+                # if nothing of ours shows on our own slot before the check ends.
+                c["other_slot"] = slot
+                return
             self._cal = None
             self._cal_fails = 0
             self._relay_result(c["off"], True, feat=c.get("feat"))
-            if slot is not None and slot != self._ts():
-                off = (c["off"] + 30.0) % 60.0
-                self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
-                log.info("DMR repeater heard us, but on timeslot %d: timing moved by 30 ms to %.1f ms", slot, off)
-                return
             mon = getattr(self, "_last_mon_delay", None)
             if mon is not None:
                 # it worked and we saw where it landed: that is the target from now on (and a
@@ -673,7 +685,15 @@ class DmrEngine(AmbeEngine):
         if c is None or c.get("end") is None:
             return
         if time.monotonic() - c["end"] > 4.0:
-            if c.get("downlink", 0) >= 20:
+            if c.get("other_slot"):
+                self._cal = None
+                self._cal_fails = 0
+                self._relay_result(c["off"], True, feat=c.get("feat"))
+                off = (c["off"] + 30.0) % 60.0
+                self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
+                log.info("DMR repeater relayed us only on timeslot %d: timing moved by 30 ms to %.1f ms",
+                         c["other_slot"], off)
+            elif c.get("downlink", 0) >= 20:
                 self._cal_fail("only its own idle signal followed")
             else:
                 # we only key voice while the repeater's downlink is fresh, so a repeater

@@ -3475,3 +3475,45 @@ def test_dmr_repeater_keeps_a_timing_that_works_half_the_time(cfg):
         e._cal = {"src": 3106001, "off": 45.0, "end": 1.0}
         e._cal_fail("it went quiet")
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 47.5
+
+
+def test_dmr_repeater_other_slot_echo_does_not_bounce_the_timing(cfg, monkeypatch):
+    """K5WH v0.18.3: relayed on our slot, but our ID also showed on the other slot; moving
+    30 ms each time bounced the timing 15 <-> 45 ms."""
+    import flexdv.modes.dmr as M
+    T = [100.0]
+    monkeypatch.setattr(M.time, "monotonic", lambda: T[0])
+    cfg.update({"station": {"dmr_id": 3106001},
+                "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 15.0, "tx_timing_locked": True}}})
+    e, _ = _rpt_engine(cfg)
+    e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
+    e._cal_evidence(3106001, 1)                      # other slot first...
+    e._cal_evidence(3106001, 2)                      # ...then ours: relayed where it belongs
+    assert cfg.get("dmr", "rf", "tx_timing_ms") == 15.0 and e._cal is None
+    e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
+    e._cal_evidence(3106001, 1)                      # only on the other slot
+    T[0] += 5
+    e._cal_tick()
+    assert cfg.get("dmr", "rf", "tx_timing_ms") == 45.0
+
+
+def test_dmr_repeater_rebases_an_unsteady_transmit_clock(cfg, monkeypatch, caplog):
+    import logging
+    import numpy as np
+    import flexdv.modes.dmr as M
+    T = [100.0]
+    monkeypatch.setattr(M.time, "monotonic", lambda: T[0])
+    cfg.update({"station": {"dmr_id": 3106001}, "dmr": {"rf": {"access": "repeater", "timeslot": 2}}})
+    e, _ = _rpt_engine(cfg)
+    e._t_ref, e._t_ref_seen = 99.9, 99.9
+    e._rxlog.append((99.9, 0))
+    e.transmitting = True
+    e.on_tx_start()
+    assert e._tdma is not None
+    with caplog.at_level(logging.INFO):
+        for j in range(60):
+            # first packet on time, then the stream stalls 51 ms and stays behind
+            T[0] = 100.0 + j * 128 / 24000 + (0.0 if j == 0 else 0.051)
+            e.tx_packet(np.zeros(128, np.float32))
+    assert "measuring it again" in caplog.text
+    assert abs(e._tdma["b0"] - (100.051)) < 0.001
