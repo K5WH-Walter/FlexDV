@@ -218,7 +218,7 @@ class ModeEngine:
 
     def access(self) -> str:
         """simplex | duplex (repeater / duplex hotspot, transmit on receive + offset) |
-        split (two slices, satellite; D-STAR only).  DMR calls duplex 'repeater'."""
+        split (two slices, satellite; every mode).  DMR calls duplex 'repeater'."""
         a = str(self.ctx.config.get(self.config_key, "rf", "access", default="simplex") or "simplex").lower()
         return "duplex" if a == "repeater" else a
 

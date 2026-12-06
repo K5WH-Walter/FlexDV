@@ -426,7 +426,7 @@ def test_second_slice_in_the_same_mode_becomes_the_split_pair(cfg):
 
 
 def test_second_slice_without_split_access_is_left_alone(cfg):
-    """Split is an explicit D-STAR choice now; otherwise FlexDV stays on its first slice."""
+    """Split is an explicit Access choice; otherwise FlexDV stays on its first slice."""
     async def go():
         radio = MockRadio()
         await radio.start()
@@ -441,6 +441,39 @@ def test_second_slice_without_split_access_is_left_alone(cfg):
         await wf.stop()
         return active
     assert asyncio.run(go()) == (0, None)
+
+
+@pytest.mark.parametrize("key,mode", [("m17", "M17"), ("ysf", "YSF"), ("nxdn", "NXDN"), ("p25", "P25"),
+                                      ("dmr", "DMR")])
+def test_every_mode_can_run_satellite_split(cfg, key, mode):
+    """K5WH: satellite split for every mode, as for D-STAR."""
+    from flexdv.modes.ambe_modes import ALL
+    from flexdv.modes.p25 import P25Engine
+    from flexdv.config import validate
+    assert not validate({key: {"rf": {"access": "split"}}})
+    cfg.update({key: {"rf": {"access": "split"}}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        engines = [e for e in [M17Engine(ctx), P25Engine(ctx)] + [c(ctx) for c in ALL] if e.config_key == key]
+        wf = Waveform(ctx, engines, "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        name = wf.regs and next(iter(wf.regs))
+        radio.status(f"slice 0 mode={name} tx=1 client_handle=0x1A2B3C4D RF_frequency=145.9 in_use=1")
+        await asyncio.sleep(0.1)
+        radio.status(f"slice 2 mode={name} tx=0 client_handle=0x1A2B3C4D RF_frequency=436.8 in_use=1")
+        await asyncio.sleep(0.2)
+        active, eng = (wf.active_slice, wf.split_slice), engines[0]
+        fd = eng.full_duplex
+        await wf.stop()
+        return active, fd, eng
+    active, fd, eng = asyncio.run(go())
+    assert active == (2, 0) and fd
+    if key == "dmr":
+        assert not eng._repeater()                     # sent like simplex, not on a repeater's timing
 
 
 def test_slow_stream_create_opens_exactly_one_stream(cfg):

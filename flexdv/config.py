@@ -339,8 +339,6 @@ def validate(c: dict) -> list[str]:
     rf = c.get("dmr", {}).get("rf", {})
     if "color_code" in rf and not (0 <= int(rf["color_code"]) <= 15):
         errs.append("DMR color code must be 0-15.")
-    if "access" in rf and rf["access"] not in ("simplex", "repeater"):
-        errs.append("DMR RF access must be simplex or repeater.")
     if "tx_timing_ms" in rf and not (0 <= float(rf["tx_timing_ms"]) < 60):
         errs.append("DMR TX timing must be 0 to 59.9 ms.")
     if "timeslot" in rf and int(rf["timeslot"]) not in (1, 2):
@@ -354,8 +352,9 @@ def validate(c: dict) -> list[str]:
         errs.append("DMR network talkgroup out of range.")
     if "network" in net and net["network"] not in ("brandmeister", "tgif"):
         errs.append("DMR network must be Brandmeister or TGIF.")
-    for mode, ok in (("dstar", ("simplex", "duplex", "split")), ("ysf", ("simplex", "duplex")),
-                     ("nxdn", ("simplex", "duplex")), ("p25", ("simplex", "duplex")), ("m17", ("simplex", "duplex"))):
+    for mode, ok in (("dstar", ("simplex", "duplex", "split")), ("ysf", ("simplex", "duplex", "split")),
+                     ("nxdn", ("simplex", "duplex", "split")), ("p25", ("simplex", "duplex", "split")),
+                     ("m17", ("simplex", "duplex", "split")), ("dmr", ("simplex", "repeater", "duplex", "split"))):
         a = c.get(mode, {}).get("rf", {}).get("access")
         if a is not None and a not in ok:
             errs.append(f"{mode}: access must be one of {ok}.")

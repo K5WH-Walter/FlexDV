@@ -198,6 +198,8 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   receives the downlink while transmitting (SmartSDR full duplex). The radio interleaves
   both slices' audio on one stream (a pair of packets per 5.3 ms block); FlexDV takes the
   pair apart and identifies the downlink by its wide filter (the uplink slice gets 100-2800 Hz).
+  Every mode can do this (v0.18.14): choose **Access: Satellite split** on its page. DMR in
+  split transmits like simplex (direct mode), not on a repeater's timing.
 
 The reference sources for these are MMDVM, MMDVMHost and DroidStar (all GPL).
 
