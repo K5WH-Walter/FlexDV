@@ -195,6 +195,7 @@ DEFAULTS: dict[str, Any] = {
             "access": "simplex",      # simplex | duplex (repeater: TX on receive + offset)
             "repeater_offset_khz": 0,
         },
+        "mic_gain_db": 0.0,             # mic level into the Codec 2 vocoder (software)
         "reflectors": [
             {"name": "M17-M17", "module": "A", "host": "", "port": 17000},
         ],
