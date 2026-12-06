@@ -514,6 +514,9 @@ class DmrEngine(AmbeEngine):
                 "rx_n": len(rxv),
                 "rx_spread_ms": 1000 * (rxv[len(rxv) // 10] - rxv[0]) if rxv else None,
                 "rx_med_ms": 1000 * (rxv[len(rxv) // 2] - rxv[0]) if rxv else None,
+                # how sure the slot was: bursts that voted, agreeing, disagreeing (relabelled)
+                "votes": getattr(self, "_vote_state", (0, 0, 0))[0],
+                "vote_against": getattr(self, "_vote_state", (0, 0, 0))[2],
             }
         while st["P"] - d0 < p + n + FRAME_SAMPLES:
             if st["q"]:
@@ -608,13 +611,14 @@ class DmrEngine(AmbeEngine):
             log.info("DMR over timing: burst at sample %.0f of the %d-sample transmit packet, receive/transmit "
                      "packet streams %s apart, downlink burst at sample %s of a receive packet, transmit clock "
                      "spread %.1f ms, downlink %.0f ms old, first voice %.0f ms after key-up; receive clock from %s "
-                     "packets, earliest vs 10th %s ms, vs median %s ms",
+                     "packets, earliest vs 10th %s ms, vs median %s ms; slot from %s downlink bursts, %s disagreed",
                      feat["tx_phase"], feat["pkt"],
                      "?" if feat["rx_tx_phase"] is None else f"{feat['rx_tx_phase']:.0f} samples",
                      "?" if feat["ref_rx_phase"] is None else f"{feat['ref_rx_phase']:.0f}",
                      feat["spread_ms"], feat["age_ms"], feat["first_ms"], feat.get("rx_n", "?"),
                      "?" if feat.get("rx_spread_ms") is None else f"{feat['rx_spread_ms']:.1f}",
-                     "?" if feat.get("rx_med_ms") is None else f"{feat['rx_med_ms']:.1f}")
+                     "?" if feat.get("rx_med_ms") is None else f"{feat['rx_med_ms']:.1f}",
+                     feat.get("votes", "?"), feat.get("vote_against", "?"))
             self._compare_features()
         n_ok = sum(1 for _, k in self._relays if k)
         same = [k for o, k in self._relays if abs(o - off) < 0.05]
@@ -634,7 +638,8 @@ class DmrEngine(AmbeEngine):
         parts = []
         for key, circ in (("tx_phase", True), ("rx_tx_phase", True), ("ref_rx_phase", True),
                           ("spread_ms", False), ("age_ms", False), ("first_ms", False),
-                          ("rx_n", False), ("rx_spread_ms", False), ("rx_med_ms", False)):
+                          ("rx_n", False), ("rx_spread_ms", False), ("rx_med_ms", False),
+                          ("votes", False), ("vote_against", False)):
             a = [f[key] for f in yes if f.get(key) is not None]
             b = [f[key] for f in no if f.get(key) is not None]
             if not a or not b:
@@ -786,6 +791,7 @@ class DmrEngine(AmbeEngine):
             return min(d, 0.060 - d) < 0.006
         mine = sum(near(v, ph) for v in votes)
         other = sum(near(v, (ph + 0.030) % 0.060) for v in votes)
+        self._vote_state = (len(votes), max(mine, other), min(mine, other))
         if other > mine:
             votes[-1] = (ph + 0.030) % 0.060
             d = self.diag
