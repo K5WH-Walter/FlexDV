@@ -717,6 +717,33 @@ class DmrEngine(AmbeEngine):
             return None
         return min(t - n / FS for t, n in self._rxlog) + pos / FS
 
+    def _vote_slot(self, t: float, slot: int) -> int:
+        """K5WH v0.18.3: at one fixed timing the repeater took us on slot 2 on some key-ups and
+        slot 1 on others - FlexDV had taken a burst of the wrong slot for ours (one CACH bit).
+        The slots keep a fixed 60 ms rhythm while the downlink is up, so every burst votes
+        where our slot is and a burst that disagrees with the majority is relabelled."""
+        votes = self.__dict__.setdefault("_slot_votes", deque(maxlen=31))
+        last = getattr(self, "_slot_vote_t", None)
+        self._slot_vote_t = t
+        if last is None or t - last > 0.5:
+            votes.clear()                        # the repeater came up again: new rhythm
+        ph = ((t if slot == self._ts() else t + 0.030) % 0.060)
+        votes.append(ph)
+        if len(votes) < 5:
+            return slot
+
+        def near(a, b):
+            d = abs(a - b) % 0.060
+            return min(d, 0.060 - d) < 0.006
+        mine = sum(near(v, ph) for v in votes)
+        other = sum(near(v, (ph + 0.030) % 0.060) for v in votes)
+        if other > mine:
+            votes[-1] = (ph + 0.030) % 0.060
+            d = self.diag
+            d["slot_relabelled"] = d.get("slot_relabelled", 0) + 1
+            return 3 - slot
+        return slot
+
     def _bs_burst(self, sym: np.ndarray, sign: float | None, at: float) -> None:
         body = sym[D.CACH_SYMS:]
         if self._pol is None:
@@ -736,6 +763,7 @@ class DmrEngine(AmbeEngine):
             self._cal["downlink"] = self._cal.get("downlink", 0) + 1
         t = self._rx_time(at)
         if t is not None:
+            slot = self._vote_slot(at / FS, slot)       # sample count: exact 60 ms rhythm
             self._t_ref = t if slot == self._ts() else t + 0.030
             self._t_ref_seen = time.monotonic()
             w = getattr(self, "_woke_at", None)

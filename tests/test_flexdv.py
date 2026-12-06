@@ -3517,3 +3517,19 @@ def test_dmr_repeater_rebases_an_unsteady_transmit_clock(cfg, monkeypatch, caplo
             e.tx_packet(np.zeros(128, np.float32))
     assert "measuring it again" in caplog.text
     assert abs(e._tdma["b0"] - (100.051)) < 0.001
+
+
+def test_dmr_repeater_slot_vote_overrides_a_bad_cach(cfg):
+    """K5WH v0.18.3: same timing, relayed on slot 2 one key-up and slot 1 the next."""
+    cfg.update({"dmr": {"rf": {"access": "repeater", "timeslot": 2}}})
+    e, _ = _rpt_engine(cfg)
+    # downlink bursts every 30 ms alternating TS1/TS2; our slot (TS2) starts at 0.030 + k*0.060
+    for k in range(12):
+        t = 10.0 + 0.030 * k
+        slot = 1 if k % 2 == 0 else 2
+        got = e._vote_slot(t, slot)
+        assert got == slot
+    t = 10.0 + 0.030 * 12                     # a TS1 burst whose CACH read as TS2
+    assert e._vote_slot(t, 2) == 1
+    assert e._vote_slot(t + 0.030, 2) == 2    # the next one is fine
+    assert e._vote_slot(20.0, 2) == 2         # a new downlink later: votes start again
