@@ -492,7 +492,8 @@ class DmrEngine(AmbeEngine):
             # what could differ between key-ups that work and key-ups that don't (K5WH: a fixed
             # timing was relayed about half the time): where the burst falls in the radio's
             # transmit packets, and how the receive and transmit packet streams line up
-            rxb = min(t - m / FS for t, m in self._rxlog) if self._rxlog else None
+            rxv = sorted(t - m / FS for t, m in self._rxlog)
+            rxb = rxv[0] if rxv else None
             st["feat"] = {
                 "tx_phase": float(st["P"] % n) if n else 0.0,
                 "rx_tx_phase": float(((b - rxb) * FS) % n) if rxb is not None and n else None,
@@ -501,6 +502,10 @@ class DmrEngine(AmbeEngine):
                 "spread_ms": 1000 * (bs[len(bs) // 2] - b),
                 "age_ms": 1000 * (now - st["t_ref"]),
                 "first_ms": 1000 * (now - st["t0"]),
+                # how well the receive clock (and so the repeater's slot timing) was pinned down
+                "rx_n": len(rxv),
+                "rx_spread_ms": 1000 * (rxv[len(rxv) // 10] - rxv[0]) if rxv else None,
+                "rx_med_ms": 1000 * (rxv[len(rxv) // 2] - rxv[0]) if rxv else None,
             }
         while st["P"] - d0 < p + n + FRAME_SAMPLES:
             if st["q"]:
@@ -594,11 +599,14 @@ class DmrEngine(AmbeEngine):
             self._relay_feat.append((ok, feat))
             log.info("DMR over timing: burst at sample %.0f of the %d-sample transmit packet, receive/transmit "
                      "packet streams %s apart, downlink burst at sample %s of a receive packet, transmit clock "
-                     "spread %.1f ms, downlink %.0f ms old, first voice %.0f ms after key-up",
+                     "spread %.1f ms, downlink %.0f ms old, first voice %.0f ms after key-up; receive clock from %s "
+                     "packets, earliest vs 10th %s ms, vs median %s ms",
                      feat["tx_phase"], feat["pkt"],
                      "?" if feat["rx_tx_phase"] is None else f"{feat['rx_tx_phase']:.0f} samples",
                      "?" if feat["ref_rx_phase"] is None else f"{feat['ref_rx_phase']:.0f}",
-                     feat["spread_ms"], feat["age_ms"], feat["first_ms"])
+                     feat["spread_ms"], feat["age_ms"], feat["first_ms"], feat.get("rx_n", "?"),
+                     "?" if feat.get("rx_spread_ms") is None else f"{feat['rx_spread_ms']:.1f}",
+                     "?" if feat.get("rx_med_ms") is None else f"{feat['rx_med_ms']:.1f}")
             self._compare_features()
         n_ok = sum(1 for _, k in self._relays if k)
         same = [k for o, k in self._relays if abs(o - off) < 0.05]
@@ -617,12 +625,13 @@ class DmrEngine(AmbeEngine):
             return
         parts = []
         for key, circ in (("tx_phase", True), ("rx_tx_phase", True), ("ref_rx_phase", True),
-                          ("spread_ms", False), ("age_ms", False), ("first_ms", False)):
+                          ("spread_ms", False), ("age_ms", False), ("first_ms", False),
+                          ("rx_n", False), ("rx_spread_ms", False), ("rx_med_ms", False)):
             a = [f[key] for f in yes if f.get(key) is not None]
             b = [f[key] for f in no if f.get(key) is not None]
             if not a or not b:
                 continue
-            fmt = (lambda v: ",".join(f"{x:.0f}" for x in v))
+            fmt = (lambda v: ",".join(f"{x:.3g}" for x in v))
             parts.append(f"{key} relayed [{fmt(a[-8:])}] vs not [{fmt(b[-8:])}]")
         log.info("DMR relay comparison (%d relayed, %d not): %s", len(yes), len(no), "; ".join(parts))
 
