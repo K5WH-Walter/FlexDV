@@ -3477,9 +3477,9 @@ def test_dmr_repeater_keeps_a_timing_that_works_half_the_time(cfg):
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 47.5
 
 
-def test_dmr_repeater_other_slot_echo_does_not_bounce_the_timing(cfg, monkeypatch):
-    """K5WH v0.18.3: relayed on our slot, but our ID also showed on the other slot; moving
-    30 ms each time bounced the timing 15 <-> 45 ms."""
+def test_dmr_repeater_first_slot_seen_is_where_we_landed(cfg, monkeypatch):
+    """K5WH's gateway copies each over back from the network on the other slot, about
+    0.2 s after the repeater's own RF repeat ends: the first slot seen is the RF one."""
     import flexdv.modes.dmr as M
     T = [100.0]
     monkeypatch.setattr(M.time, "monotonic", lambda: T[0])
@@ -3487,13 +3487,12 @@ def test_dmr_repeater_other_slot_echo_does_not_bounce_the_timing(cfg, monkeypatc
                 "dmr": {"rf": {"access": "repeater", "timeslot": 2, "tx_timing_ms": 15.0, "tx_timing_locked": True}}})
     e, _ = _rpt_engine(cfg)
     e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
-    e._cal_evidence(3106001, 1)                      # other slot first...
-    e._cal_evidence(3106001, 2)                      # ...then ours: relayed where it belongs
+    e._cal_evidence(3106001, 2)                      # RF on our slot first...
+    e._cal_evidence(3106001, 1)                      # ...then the network copy: ignored
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 15.0 and e._cal is None
     e._cal = {"src": 3106001, "off": 15.0, "end": T[0]}
-    e._cal_evidence(3106001, 1)                      # only on the other slot
-    T[0] += 5
-    e._cal_tick()
+    e._cal_evidence(3106001, 1)                      # RF on the other slot first
+    e._cal_evidence(3106001, 2)
     assert cfg.get("dmr", "rf", "tx_timing_ms") == 45.0
 
 

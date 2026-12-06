@@ -633,10 +633,19 @@ class DmrEngine(AmbeEngine):
             return
         if src == c["src"]:
             if slot is not None and slot != self._ts():
-                # K5WH v0.18.3: our ID also showed on the other slot on overs the repeater
-                # relayed on ours, and moving 30 ms each time bounced 15 <-> 45 ms.  Only move
-                # if nothing of ours shows on our own slot before the check ends.
-                c["other_slot"] = slot
+                # The first sign of us after unkey is the repeater's own RF repeat: it ends
+                # about 0.2 s before the copy that K5WH's gateway sends back from the network
+                # on the other slot (MMDVM log: RF slot 1 end 35.487, network slot 2 end
+                # 35.717; RF slot 2 end 38.593, network slot 1 end 38.807).  So the first
+                # slot we see it on is the slot it landed on.  (v0.18.4 waited for our own
+                # slot instead, and the network copy then passed for a relay.)
+                self._cal = None
+                self._cal_fails = 0
+                self._relay_result(c["off"], True, feat=c.get("feat"))
+                off = (c["off"] + 30.0) % 60.0
+                self.ctx.config.update({"dmr": {"rf": {"tx_timing_ms": round(off, 2)}}})
+                log.info("DMR repeater took us on timeslot %d, not %d: timing moved by 30 ms to %.1f ms",
+                         slot, self._ts(), off)
                 return
             self._cal = None
             self._cal_fails = 0
