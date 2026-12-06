@@ -2681,9 +2681,14 @@ def test_dmr_one_press_rekeys_when_the_repeater_comes_up():
         def repeater_heard_since(self, t):
             return self.up_after is not None and time.monotonic() - t > self.up_after
 
-    async def run(up_after, operator_keys=False):
+    async def run(up_after, operator_keys=False, unkey_after=0.0):
         wf = Waveform.__new__(Waveform)
-        wf.api, wf.transmitting, wf._rekey_handle = Api(), False, False
+        wf.api, wf.transmitting, wf._rekey_handle = Api(), unkey_after > 0, False
+        if unkey_after:
+            async def unkey():                       # the radio is slow to drop the wake-up
+                await asyncio.sleep(unkey_after)
+                wf.transmitting = False
+            asyncio.ensure_future(unkey())
         e = Eng(up_after)
         wf.engines, wf.active_mode = {"DMR": e}, "DMR"
         if operator_keys:
@@ -2696,6 +2701,7 @@ def test_dmr_one_press_rekeys_when_the_repeater_comes_up():
     assert asyncio.run(run(0.3)) == (["xmit 1"], "Repeater is up: transmitting (talk now)")
     assert asyncio.run(run(None)) == ([], "Repeater did not answer the wake-up")
     assert asyncio.run(run(5.0, operator_keys=True))[0] == []
+    assert asyncio.run(run(1.2, unkey_after=0.9))[0] == ["xmit 1"]      # K5WH v0.18.1
 
 
 def test_dmr_repeater_uses_the_colour_code_set_on_the_page(cfg):

@@ -411,12 +411,12 @@ class DmrEngine(AmbeEngine):
             self.modulator.write(self.mod.flush())
             # silence behind it, so the radio has sent all of it before FlexDV unkeys
             self.modulator.write(np.zeros(int(0.3 * 24000), dtype=np.float32))
-            self.status.detail = "Repeater wake-up sent: listening for the repeater; key again when it is up"
+            self.status.detail = "Repeater wake-up sent: listening; FlexDV keys again when it is up"
             self._woke_at = now
             self.release_ptt = True           # one slice can't hear while keyed: let the radio unkey
             self.rekey_when_up = True         # ...and key it again when the repeater is heard
             log.info("DMR repeater: no downlink heard in the last %.1f s; sent a wake-up (ID %d, colour code %d). "
-                     "FlexDV unkeys now to listen; key again when the repeater is up.", TIMING_VALID_S, src, cc)
+                     "FlexDV unkeys now to listen and keys again by itself when the repeater is up.", TIMING_VALID_S, src, cc)
             return
         dst, group = self._target()
         self._lc = D.LC(src=src, dst=dst, flco=D.FLCO_GROUP if group else D.FLCO_PRIVATE)

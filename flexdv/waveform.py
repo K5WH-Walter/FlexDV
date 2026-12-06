@@ -817,14 +817,20 @@ class Waveform:
             log.warning("duplex: could not tune slice %s back to %.6f MHz (%08x %s)",
                         _letter(d["sid"]), d["rx"], code, msg)
 
-    async def _rekey_when_up(self, eng, woke: float, wait_s: float = 4.0) -> None:
+    async def _rekey_when_up(self, eng, woke: float, wait_s: float = 6.0) -> None:
         """One press does it, as on a DMR radio: after the wake-up FlexDV unkeyed to listen
         (one slice can't hear while keyed); when the repeater's downlink is heard it keys
         the radio again and the press carries on as voice on the repeater's timing."""
+        released = False
         while time.monotonic() - woke < wait_s + 1.0:
             await asyncio.sleep(0.05)
-            if self.transmitting and time.monotonic() - woke > 0.5:
+            if not self.transmitting:
+                released = True
+            elif released:
                 return                                # the operator keyed again meanwhile
+            # (K5WH v0.18.1: the radio often took over 0.5 s to unkey after the wake-up, which
+            # was taken for the operator keying again, so FlexDV never keyed for voice and the
+            # repeater's 3 s after a wake-up ran out before a hand on the PTT could catch it)
             if self.active_mode is None or self.engines.get(self.active_mode) is not eng:
                 return
             up = eng.repeater_heard_since(woke)
