@@ -8,6 +8,8 @@ GET  /api/lists/dstar_link               everything a D-STAR repeater can link b
 GET  /api/heard        stations heard (all modes) + user database status
 POST /api/userdb/update  download the RadioID user database now
 POST /api/config     save changes, re-link the network
+GET  /api/backup     download every setting (passwords included) as a JSON file
+POST /api/restore    replace every setting from such a file, then apply them
 GET  /api/status     live status: radio, active mode, last heard, AMBE, network
 POST /api/ambe/rescan  look for the AMBE stick again
 """
@@ -126,6 +128,25 @@ class WebServer:
                 return await self._send(w, 400, {"errors": errors})
             await app.config_saved()
             return await self._send(w, 200, {"ok": True, "config": app.config.public()})
+        if method == "GET" and path == "/api/backup":
+            import socket
+            import time as _t
+            b = app.config.backup()
+            name = f"flexdv-backup-{socket.gethostname()}-{_t.strftime('%Y%m%d-%H%M')}.json"
+            return await self._send(w, 200, json.dumps(b, indent=2).encode(), "application/json",
+                                    extra=f"Content-Disposition: attachment; filename={name}\r\n")
+        if method == "POST" and path == "/api/restore":
+            try:
+                data = json.loads(body or b"{}")
+            except json.JSONDecodeError:
+                return await self._send(w, 400, {"errors": ["That file is not a FlexDV backup (not JSON)."]})
+            errors = app.config.restore(data)
+            if errors:
+                return await self._send(w, 400, {"errors": errors})
+            made = data.get("created", "") if isinstance(data, dict) else ""
+            log.info("settings restored from a backup%s", f" made {made}" if made else "")
+            await app.config_saved()
+            return await self._send(w, 200, {"ok": True, "created": made, "config": app.config.public()})
         if method == "GET" and path == "/api/status":
             return await self._send(w, 200, app.status())
         if method == "POST" and path == "/api/ambe/rescan":

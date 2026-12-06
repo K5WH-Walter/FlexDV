@@ -317,6 +317,56 @@ class Config:
             fn(self)
         return []
 
+    # ---- backup / restore (K5WH: fast recovery if the Pi's card dies) ------------------
+    def backup(self) -> dict:
+        """Everything FlexDV keeps, secrets included (so a restore is complete)."""
+        import datetime
+        from . import __version__
+        with self._lock:
+            data = copy.deepcopy(self._data)
+        return {"flexdv_backup": 1, "flexdv_version": __version__,
+                "created": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+                "config": data}
+
+    def restore(self, backup: dict) -> list[str]:
+        """Replace the whole configuration with a backup (or a bare config.json)."""
+        if not isinstance(backup, dict):
+            return ["Not a FlexDV backup file."]
+        data = backup.get("config") if "flexdv_backup" in backup else backup
+        if not isinstance(data, dict) or not any(k in data for k in ("station", "dmr", "dstar", "radio")):
+            return ["Not a FlexDV backup file (no station or mode settings in it)."]
+        errors = validate(data)
+        if errors:
+            return errors
+        with self._lock:
+            old = self._data
+            tmp = self.path.with_suffix(".restore")
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=2)
+            try:
+                # load() fills in settings newer than the backup and runs the same upgrades
+                # an old config.json gets at start-up
+                keep, self.path = self.path, tmp
+                self.load()
+            except (OSError, ValueError) as e:
+                self._data = old
+                return [f"Could not read the backup: {e}"]
+            finally:
+                self.path = keep
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            if self.path.exists():
+                try:
+                    os.replace(self.path, self.path.with_suffix(".before-restore.json"))
+                except OSError:
+                    pass
+            self.save()
+        for fn in list(self._listeners):
+            fn(self)
+        return []
+
     def on_change(self, fn) -> None:
         self._listeners.append(fn)
 

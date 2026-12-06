@@ -413,7 +413,7 @@
       <label>RX volume (dB)<input data-k="radio.rx_volume_db" type="number" step="0.5"></label>
       <label title="Turns down the far station's background noise between words (the 'washing machine' sound). 0 = off.">Quiet pauses (dB, 0 = off)<input data-k="radio.rx_pause_reduction_db" type="number" step="1" min="0" max="40"></label>
       <label>TX level (dB)<input data-k="radio.tx_level_db" type="number" step="0.5"></label>
-      <label title="Signal sent to the radio ahead of time at key-up, so late packets from the radio don't leave it without signal (a gap shifts every later frame and a repeater loses lock). 0 = off; try 100. Not used for DMR through a repeater.">Transmit head start (ms)<input data-k="radio.tx_lead_ms" type="number" step="10" min="0" max="200"></label>
+      <label title="Signal sent to the radio ahead of time at key-up, so late packets from the radio don't leave it without signal (a gap shifts every later frame and a repeater loses lock). 0 = off; try 100. Also used for DMR through a repeater.">Transmit head start (ms)<input data-k="radio.tx_lead_ms" type="number" step="10" min="0" max="200"></label>
       <label>DAX IQ channel for receive<select data-k="radio.daxiq_channel"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
       <label>DAX IQ rate (kSPS)<select data-k="radio.daxiq_rate"><option value="24">24</option><option value="48">48</option><option value="96">96</option><option value="192">192</option></select></label>
       <label>Invert RX (non-M17 modes)<select data-k="radio.rx_invert"><option value="false">No</option><option value="true">Yes</option></select></label>
@@ -453,6 +453,13 @@
     <div class="row"><button class="btn" id="raw-go" type="button">Record packets</button>
       <a class="btn" id="raw-dl" href="/api/rawcapture.zip" style="display:none;text-decoration:none">Download ZIP</a>
       <span id="raw-state" class="mono"></span></div>
+  </div>
+  <div class="card">
+    <h2>Backup and restore</h2>
+    <p class="hint">Save every FlexDV setting to a file on this computer, and put them all back on a new or rebuilt Pi in one step. The file includes your hotspot passwords, so keep it somewhere private.</p>
+    <div class="row"><a class="btn small" href="/api/backup" download style="text-decoration:none">Download backup</a>
+      <label class="btn small" style="margin:0;cursor:pointer">Restore from file<input id="restore-file" type="file" accept=".json,application/json" style="display:none"></label>
+      <span id="restore-state" class="mono"></span></div>
   </div>
   <div class="card">
     <h2>Log</h2>
@@ -956,6 +963,19 @@ async function poll() {
     } }; }
 async function loadLog() { try { const t = await (await fetch("/api/log")).text(); const l = $("#log"); l.textContent = t; l.scrollTop = l.scrollHeight; } catch (e) {} }
 $("#log-refresh").onclick = loadLog;
+$("#restore-file").onchange = async (ev) => {
+  const f = ev.target.files[0]; ev.target.value = "";
+  if (!f) return;
+  let text; try { text = await f.text(); JSON.parse(text); }
+  catch (e) { msg("That file is not a FlexDV backup.", "err"); return; }
+  if (!confirm(`Replace ALL FlexDV settings with the ones in ${f.name}?`)) return;
+  $("#restore-state").textContent = "restoring...";
+  const r = await fetch("/api/restore", {method: "POST", headers: {"Content-Type": "application/json"}, body: text});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $("#restore-state").textContent = ""; msg("Restore failed: " + (j.errors || ["error"]).join(" "), "err"); return; }
+  cfg = j.config; loaded = structuredClone(cfg); render();
+  $("#restore-state").textContent = "restored" + (j.created ? " (backup from " + j.created + ")" : "");
+  msg("All settings restored and applied.", "ok"); };
 $("#cap-go").onclick = async () => { const secs = Number($("#cap-len").value);
   $("#cap-state").textContent = `recording ${secs} s...`; $("#cap-dl").style.display = "none"; $("#capd-dl").style.display = "none";
   const r = await (await fetch("/api/capture", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({seconds: secs})})).json();

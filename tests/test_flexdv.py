@@ -3633,3 +3633,50 @@ def test_filter_sweep_trusts_an_accepted_filt_command(cfg, caplog):
     with caplog.at_level(logging.INFO):
         extra = asyncio.run(go())
     assert extra == 0 and "was changed to 300..3000" not in caplog.text
+
+
+def test_backup_and_restore_every_setting(cfg, tmp_path):
+    """K5WH: back up all settings and put them back on a rebuilt Pi in one step."""
+    from flexdv.web.server import WebServer
+    from flexdv.main import App
+    from flexdv.config import Config
+    import json as _json
+    cfg.update({"station": {"callsign": "K5WH", "dmr_id": 3214094},
+                "dmr": {"network": {"password": "s3cret"}, "rf": {"tx_timing_ms": 15.0}},
+                "ysf": {"mic_gain_db": -20.0}})
+    app = App(cfg)
+    out = {}
+
+    async def call(method, path, body=b""):
+        r, w = await asyncio.open_connection("127.0.0.1", out["port"])
+        w.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        await w.drain()
+        head, _, data = (await r.read()).partition(b"\r\n\r\n")
+        return head, data
+
+    async def go():
+        ws = WebServer(app, host="127.0.0.1", port=0)
+        await ws.start()
+        out["port"] = ws._srv.sockets[0].getsockname()[1]
+        out["head"], out["backup"] = await call("GET", "/api/backup")
+        # the Pi dies; a fresh FlexDV with defaults gets the file
+        fresh = Config(tmp_path / "fresh" / "config.json")
+        (tmp_path / "fresh").mkdir()
+        app2 = App(fresh)
+        ws2 = WebServer(app2, host="127.0.0.1", port=0)
+        await ws2.start()
+        out["port"] = ws2._srv.sockets[0].getsockname()[1]
+        out["bad"] = await call("POST", "/api/restore", b'{"hello": 1}')
+        out["ok"] = await call("POST", "/api/restore", out["backup"])
+        out["fresh"] = fresh
+        ws._srv.close(); ws2._srv.close()
+    asyncio.run(go())
+    assert b"attachment; filename=flexdv-backup-" in out["head"]
+    b = _json.loads(out["backup"])
+    assert b["flexdv_backup"] == 1 and b["config"]["dmr"]["network"]["password"] == "s3cret"
+    assert b" 400 " in out["bad"][0]
+    assert b" 200 " in out["ok"][0]
+    f = out["fresh"]
+    assert f.get("station", "callsign") == "K5WH" and f.get("dmr", "network", "password") == "s3cret"
+    assert f.get("dmr", "rf", "tx_timing_ms") == 15.0 and f.get("ysf", "mic_gain_db") == -20.0
+    assert _json.loads(f.path.read_text())["station"]["dmr_id"] == 3214094      # saved to disk

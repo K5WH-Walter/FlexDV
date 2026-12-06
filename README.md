@@ -193,6 +193,11 @@ sync search, gain and offset tracking, and pulse shaping at a whole number of sa
   config, about 320,000 DMR users; updates nightly at 03:00 or on demand, falls back to a daily GitHub
   mirror when radioid.net can't be reached).
 
+- **Backup and restore** (v0.18.15): Diagnostics → *Download backup* saves every setting
+  (hotspot passwords included: keep the file private) to a JSON file; *Restore from file* on
+  a new or rebuilt Pi puts them all back and applies them. The settings replaced are kept as
+  `config.before-restore.json` next to `config.json`.
+
 - **Satellite split** (v0.11.0): two slices in the same FlexDV mode = downlink + uplink, e.g.
   D-STAR through SO-131 (145.925 up, 436.888 down). The TX slice is the uplink; FlexDV
   receives the downlink while transmitting (SmartSDR full duplex). The radio interleaves
