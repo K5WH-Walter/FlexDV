@@ -23,6 +23,7 @@ class HeardLog:
         self._lock = threading.Lock()
         self.entries: deque = deque(maxlen=KEEP)
         self._saved = 0.0
+        self._dirty = False
         if self.path and self.path.exists():
             try:
                 self.entries.extend(json.loads(self.path.read_text())[-KEEP:])
@@ -68,9 +69,12 @@ class HeardLog:
         self._save(time.time(), force=True)
 
     def _save(self, now: float, force: bool = False) -> None:
-        if not self.path or (not force and now - self._saved < 5):
+        if not self.path:
             return
-        self._saved = now
+        if not force and 0 <= now - self._saved < 5:
+            self._dirty = True                # written by the next save or page refresh
+            return
+        self._saved, self._dirty = now, False
         try:
             with self._lock:
                 data = json.dumps(list(self.entries))
@@ -98,6 +102,8 @@ class HeardLog:
 
     def describe(self, limit: int = 100) -> dict:
         now = time.time()
+        if self._dirty:
+            self._save(now)                   # stations heard within 5 s of the last save
         with self._lock:
             todo = [e for e in list(self.entries)[-limit:] if not e.get("looked")]
         for e in todo:

@@ -3680,3 +3680,14 @@ def test_backup_and_restore_every_setting(cfg, tmp_path):
     assert f.get("station", "callsign") == "K5WH" and f.get("dmr", "network", "password") == "s3cret"
     assert f.get("dmr", "rf", "tx_timing_ms") == 15.0 and f.get("ysf", "mic_gain_db") == -20.0
     assert _json.loads(f.path.read_text())["station"]["dmr_id"] == 3214094      # saved to disk
+
+
+def test_heard_log_keeps_stations_heard_between_saves(tmp_path):
+    from flexdv.heardlog import HeardLog
+    import time as _t
+    h = HeardLog(None, tmp_path / "h.json")
+    h.heard("DMR", "3214094", "TG 1")
+    h.heard("YSF", "K5WH", "DG-ID 0")         # within 5 s of the first save
+    h._saved -= 6                             # time passes; the page asks for the list
+    h.describe()
+    assert len(HeardLog(None, tmp_path / "h.json").entries) == 2
