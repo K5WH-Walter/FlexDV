@@ -19,25 +19,38 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
 
+![FlexDV modes in SmartSDR's mode menu: M17, DMR, DSTR, YSF, NXDN and P25](docs/images/flexdv-mode-options.png)
+
+*The FlexDV modes in SmartSDR's mode menu, alongside the radio's own modes. Here D-STAR
+is selected on 444.450 MHz through a UHF transverter.*
+
 ## Status of this build
 
-| Mode | RF TX | RF RX | Net TX | Net RX | Vocoder |
-|---|---|---|---|---|---|
-| **M17** | ✅ | ✅ | ✅ | ✅ | Codec2 3200 (software, no stick) |
-| **DMR** | ✅ simplex, repeater* | ✅ simplex, repeater | ✅ Brandmeister, TGIF | ✅ Brandmeister, TGIF | AMBE+2 on DVSI stick |
-| **D-STAR** | ✅ | ✅ | Phase 2 | ✅ XRF/XLX (DExtra) | AMBE on DVSI stick |
-| **YSF (DN)** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
-| **NXDN 4800** | ✅ | ✅ | Phase 2 | link only | AMBE+2 on DVSI stick |
+Every mode works on RF and on the network, tested on the air by K5WH with a FLEX-8600,
+a Q5 UHF transverter and an MMDVM repeater (444.450 MHz, +5 MHz).
 
-These parts are built and covered by tests:
-- the radio side: waveform registration, slice and PTT tracking, and VITA-49 audio
-- the DVSI driver, with the stick on the radio's USB or on AMBEserver
-- the Brandmeister hotspot login
-- the M17 reflector client
-- the config page
+| Mode | RF (simplex / repeater) | Network | Vocoder |
+|---|---|---|---|
+| **DMR** | ✅ | ✅ TGIF¹ | AMBE+2 on DVSI stick |
+| **D-STAR** | ✅ | ✅ XRF/XLX reflectors (DExtra) | AMBE on DVSI stick |
+| **System Fusion (YSF)** | ✅ DN² | ✅ YSF reflectors | AMBE+2 on DVSI stick (DN) |
+| **NXDN** | ✅ | ✅ NXDN reflectors | AMBE+2 on DVSI stick |
+| **P25 Phase 1** | ✅ | ✅ P25 reflectors | IMBE in software (no stick) |
+| **M17** | ✅ | ✅ M17 reflectors | Codec 2 3200 in software (no stick) |
 
-M17 passes an end-to-end test against a simulated radio. Mic audio is turned into
-M17 RF baseband, then a second receiver decodes it back to the callsign and voice.
+¹ DMR through a repeater uses the repeater's timeslot timing. FlexDV wakes the repeater
+and keys again by itself; set **TX timing** on the DMR page once (15 ms on K5WH's repeater).
+Brandmeister doesn't accept FlexDV's login: its rules keep that connection for hotspots
+and repeaters, so use TGIF (or a hotspot on RF).
+² Fusion VW (full-rate IMBE) can be chosen but is experimental: repeaters relay it, but
+radios have not played its audio yet. Use DN.
+
+**Satellite split** (two slices, uplink and downlink, receive while transmitting) is
+offered in every mode; D-STAR has been used on the air this way.
+
+The software is also covered by a test suite (160+ tests): the radio side (waveform
+registration, slices, PTT, VITA-49 audio), every mode's framing against reference
+implementations, the DVSI driver, the network clients and the configuration page.
 
 ## How the radio side works (v0.2.0)
 
