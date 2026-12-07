@@ -3711,3 +3711,61 @@ def test_heard_list_logs_our_own_overs(cfg):
     assert len(tx) == 1 and tx[0]["via"] == "TX RF" and tx[0]["src"] == "3214094"
     assert tx[0]["dst"].startswith("TG ") and tx[0]["seconds"] >= 0.2 and not tx[0]["now"]
     assert log_[0]["src"] == "3114218" and not log_[0].get("tx")     # newest first, answer separate
+
+
+def test_tx_filter_comes_back_after_a_restart_mid_mode(cfg, tmp_path):
+    """K5WH: the TX filter stayed at 100..10000 Hz on HF.  FlexDV had restarted while a
+    FlexDV mode was selected and then took its own wide filter for 'what it was'."""
+    from flexdv.modes.dmr import DmrEngine
+
+    async def session(radio_filter, leave=True, wait_start=0.2):
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status(f"transmit lo={radio_filter[0]} hi={radio_filter[1]} rfpower=50")
+        radio.status("slice 0 mode=DMR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.45 in_use=1")
+        await asyncio.sleep(0.3)
+        if leave:
+            radio.status("slice 0 mode=USB tx=1 client_handle=0x1A2B3C4D RF_frequency=14.2 in_use=1")
+            await asyncio.sleep(0.3)
+        cmds = list(radio.commands)
+        wf.api = None if not leave else wf.api        # a crash: nothing put back
+        if leave:
+            await wf.stop()
+        return cmds
+
+    # 1: SSB filter 150..2850; DMR opens it; FlexDV dies before leaving the mode
+    asyncio.run(session(("150", "2850"), leave=False))
+    assert cfg.get("radio", "held_txfilter") == "150,2850"
+    # 2: after the restart the radio still reports FlexDV's wide filter; leaving restores 150..2850
+    cmds = asyncio.run(session(("100", "10000")))
+    assert "transmit set filter_low=150 filter_high=2850" in cmds and cfg.get("radio", "held_txfilter") == ""
+    # 3: the radio reports FlexDV's own filter and nothing is held: the HF values from the page
+    cmds = asyncio.run(session(("100", "10000")))
+    assert "transmit set filter_low=100 filter_high=2900" in cmds
+    # 4: "always the values here"
+    cfg.update({"radio": {"txfilter_restore": "fixed", "txfilter_restore_lo": 200, "txfilter_restore_hi": 2700}})
+    cmds = asyncio.run(session(("150", "2850")))
+    assert "transmit set filter_low=200 filter_high=2700" in cmds
+
+
+def test_held_tx_filter_restored_at_start_up_when_not_in_a_flexdv_mode(cfg):
+    from flexdv.modes.dmr import DmrEngine
+    cfg.update({"radio": {"held_txfilter": "150,2850"}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        ctx.ambe = _FakeDmrAmbe()
+        wf = Waveform(ctx, [DmrEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=USB tx=1 client_handle=0x1A2B3C4D RF_frequency=14.2 in_use=1")
+        await asyncio.sleep(3.4)
+        await wf.stop()
+        return radio.commands
+    cmds = asyncio.run(go())
+    assert "transmit set filter_low=150 filter_high=2850" in cmds and cfg.get("radio", "held_txfilter") == ""

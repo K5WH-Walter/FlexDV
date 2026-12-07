@@ -183,6 +183,14 @@ class Waveform:
         await self.api.command("sub pan all")
         await self.api.command("sub tx all")
         await self.api.command("sub client all")   # names of the programs connected, for the logs
+
+        async def held_txfilter_later():
+            await asyncio.sleep(3.0)              # once the slices have reported their modes
+            try:
+                await self.restore_held_txfilter()
+            except Exception:
+                log.exception("transmit filter restore at start-up")
+        asyncio.ensure_future(held_txfilter_later())
         await self.api.command(f'message severity=info "FlexDV {__version__} connected: {" ".join(self.regs)}"')
 
     async def stop(self) -> None:
@@ -1057,13 +1065,48 @@ class Waveform:
             await rx.stop()
             log.info("DAX IQ receive stopped")
 
+    def _txfilter_to_restore(self) -> tuple:
+        """What the transmit filter goes back to when you leave the FlexDV modes.
+        K5WH: it stayed at 100..10000 Hz on HF - FlexDV had been restarted while a FlexDV
+        mode was selected, then took its own wide setting for 'what it was'.  So the
+        value is kept across restarts, FlexDV's own wide filter is never taken as yours,
+        and the Radio tab can name the HF filter outright."""
+        r = self.ctx.config.get("radio", default={}) or {}
+        fixed = (str(r.get("txfilter_restore_lo", 100)), str(r.get("txfilter_restore_hi", 2900)))
+        if str(r.get("txfilter_restore", "previous")) == "fixed":
+            return fixed
+        held = str(r.get("held_txfilter", "") or "")
+        if "," in held:
+            lo, hi = held.split(",", 1)
+            return (lo.strip(), hi.strip())
+        cur = self._radio_txfilter
+        if self._is_our_txfilter(cur):
+            return fixed
+        return cur
+
+    def _is_our_txfilter(self, lh) -> bool:
+        try:
+            lo, hi = int(float(lh[0])), int(float(lh[1]))
+        except (TypeError, ValueError, IndexError):
+            return False
+        return any((lo, hi) == tuple(e.tx_filter) for e in self.engines.values())
+
+    async def restore_held_txfilter(self) -> None:
+        """At start-up: a transmit filter FlexDV opened before a restart goes back."""
+        held = str(self.ctx.config.get("radio", "held_txfilter", default="") or "")
+        if held and self.active_mode is None and self.api is not None:
+            self._saved_txfilter = self._txfilter_to_restore()
+            await self._restore_txfilter()
+
     async def _open_txfilter(self, eng) -> None:
         """The radio's transmit filter is global (default ~3 kHz SSB) and limits
         waveform TX; the waveform's own tx_filter has no effect.  Open it for the
         digital mode and put the operator's setting back afterwards."""
         lo, hi = eng.tx_filter
         if self._saved_txfilter is None:
-            self._saved_txfilter = self._radio_txfilter
+            self._saved_txfilter = self._txfilter_to_restore()
+            if not self.ctx.config.get("radio", "held_txfilter", default=""):
+                self.ctx.config.update({"radio": {"held_txfilter": ",".join(self._saved_txfilter)}})
         code, msg = await self.api.command(f"transmit set filter_low={lo} filter_high={hi}")
         if code:
             log.warning("transmit filter %d..%d refused: %08x %s", lo, hi, code, msg)
@@ -1074,9 +1117,13 @@ class Waveform:
     async def _restore_txfilter(self) -> None:
         if self._saved_txfilter is not None:
             lo, hi = self._saved_txfilter
+            if str(self.ctx.config.get("radio", "txfilter_restore", default="previous")) == "fixed":
+                lo, hi = self._txfilter_to_restore()
             self._saved_txfilter = None
             await self.api.command(f"transmit set filter_low={lo} filter_high={hi}")
             log.info("transmit filter restored to %s..%s Hz", lo, hi)
+            if self.ctx.config.get("radio", "held_txfilter", default=""):
+                self.ctx.config.update({"radio": {"held_txfilter": ""}})
 
     async def _set_slice_filter(self, sid: int, eng) -> None:
         """Open the slice filter for the mode, as freedv-flex does on every mode change."""
