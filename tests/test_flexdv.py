@@ -3691,3 +3691,23 @@ def test_heard_log_keeps_stations_heard_between_saves(tmp_path):
     h._saved -= 6                             # time passes; the page asks for the list
     h.describe()
     assert len(HeardLog(None, tmp_path / "h.json").entries) == 2
+
+
+def test_heard_list_logs_our_own_overs(cfg):
+    """K5WH: own transmissions in the heard list, marked TX, timed until unkey."""
+    import time as _t
+    from flexdv.heardlog import HeardLog
+    from flexdv.modes.p25 import P25Engine
+    cfg.update({"station": {"callsign": "K5WH", "dmr_id": 3214094}})
+    ctx = WaveformContext(cfg)
+    ctx.heard = HeardLog(None)
+    eng = P25Engine(ctx)
+    eng.start_tx()
+    _t.sleep(0.3)
+    eng.end_tx()
+    ctx.heard.heard("P25", "3114218", "TG 10200")         # someone answers
+    log_ = ctx.heard.describe()["log"]
+    tx = [e for e in log_ if e.get("tx")]
+    assert len(tx) == 1 and tx[0]["via"] == "TX RF" and tx[0]["src"] == "3214094"
+    assert tx[0]["dst"].startswith("TG ") and tx[0]["seconds"] >= 0.2 and not tx[0]["now"]
+    assert log_[0]["src"] == "3114218" and not log_[0].get("tx")     # newest first, answer separate

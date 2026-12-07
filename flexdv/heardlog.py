@@ -37,7 +37,7 @@ class HeardLog:
             return {}
         with self._lock:
             for e in reversed(self.entries):
-                if e["mode"] == mode:
+                if e["mode"] == mode and not e.get("tx"):
                     if e["src"] == src and now - e["last"] < SAME_OVER_S:
                         e["last"] = now
                         if dst and not e["dst"]:
@@ -58,10 +58,30 @@ class HeardLog:
         now = time.time()
         with self._lock:
             for e in reversed(self.entries):
-                if e["mode"] == mode:
+                if e["mode"] == mode and not e.get("tx"):
                     if now - e["last"] < SAME_OVER_S:
                         e["last"] = now
                     return
+
+    def transmitted(self, mode: str, src: str, dst: str = "", via: str = "RF") -> dict:
+        """K5WH: our own overs in the list too, marked TX, timed until unkey (tx_ended)."""
+        now = time.time()
+        src = str(src or "").strip()
+        if not src:
+            return {}
+        e = {"mode": mode, "src": src, "dst": str(dst or ""), "via": f"TX {via}", "tx": True, "first": now,
+             "last": now, "call": "", "name": "", "location": "", "id": "", "looked": False}
+        with self._lock:
+            self.entries.append(e)
+        self._save(now)
+        return e
+
+    def tx_ended(self, e: dict) -> None:
+        if e:
+            now = time.time()
+            with self._lock:
+                e["last"] = max(e["first"], now)
+            self._save(now)
 
     def clear(self) -> None:
         with self._lock:
@@ -112,5 +132,5 @@ class HeardLog:
             items = [dict(e) for e in list(self.entries)[-limit:]][::-1]
         for e in items:
             e["seconds"] = round(max(0.0, e["last"] - e["first"]), 1)
-            e["now"] = now - e["last"] < NOW_S
-        return {"now": [e for e in items if e["now"]], "log": items, "time": now}
+            e["now"] = now - e["last"] < NOW_S and not e.get("tx")
+        return {"now": [e for e in items if e["now"] and not e.get("tx")], "log": items, "time": now}

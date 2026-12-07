@@ -110,6 +110,7 @@ class DstarEngine(AmbeEngine):
             self._slow_tx = D.SlowDataTx(h, self._rf("message", "") or "FlexDV")
             cli.send_header(h.to_bytes())
             self.status.detail = f"TX {h.my1} -> {rpt2.strip()} (network)"
+            self.tx_heard(h.my1.strip(), rpt2.strip())
             log.info("D-STAR network TX MY %s UR %s RPT1 %s RPT2 %s to %s:%d", h.my1, h.ur, rpt1, rpt2,
                      cli.host, cli.port)
             return
@@ -122,6 +123,7 @@ class DstarEngine(AmbeEngine):
         bits = np.concatenate([D.preamble_bits(pre), D.frame_sync_bits(), D.encode_header(h)])
         self.modulator.write(self.gmsk(bits))
         self.status.detail = f"TX {h.my1}/{h.my2.strip() or '-'} -> {h.ur.strip()}"
+        self.tx_heard(h.my1.strip(), h.ur.strip())
         log.info("D-STAR TX header MY %s/%s UR %s RPT1 %s RPT2 %s, polarity %s, preamble %d bytes",
                  h.my1, h.my2, h.ur, h.rpt1, h.rpt2, "inverted" if self.tx_inverted() else "normal", pre)
         if (self.ctx.ambe.dev if self.ctx.ambe else None) is None:     # no stick I/O on the radio loop

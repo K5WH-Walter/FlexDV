@@ -100,6 +100,7 @@ class M17Engine(ModeEngine):
         self._fn, self._half = 0, None
         self._stream_id = random.randint(1, 0xFFFF)
         self.status.detail = f"TX {self.ctx.callsign} -> {dst}"
+        self.tx_heard(self.ctx.callsign, dst)
         if not self.network_mode:
             self.modulator.write(self.mod(np.concatenate([m17lib.preamble(), m17lib.lsf_frame(self._lsf)])))
 

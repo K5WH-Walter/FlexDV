@@ -366,6 +366,7 @@ class DmrEngine(AmbeEngine):
             self._write(D.data_burst(self._lc, self._cc, D.DT_VOICE_LC_HEADER))
         kind = "TG" if group else "private call to"
         self.status.detail = f"TX {src} -> {kind} {dst} (CC {self._cc})"
+        self.tx_heard(src, f"{'TG' if group else 'Private'} {dst}")
         log.info("DMR TX ID %d -> %s %d, colour code %d, polarity %s%s", src, kind, dst, self._cc,
                  "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "")
@@ -437,6 +438,7 @@ class DmrEngine(AmbeEngine):
             self._tdma["q"].append(D.data_burst(self._lc, cc, D.DT_VOICE_LC_HEADER))
         kind = "TG" if group else "private call to"
         self.status.detail = f"TX {src} -> {kind} {dst} via repeater TS{self._ts()} (CC {cc})"
+        self.tx_heard(src, f"{'TG' if kind == 'TG' else 'Private'} {dst}")
         log.info("DMR repeater TX ID %d -> %s %d, timeslot %d, colour code %d, timing %.1f ms%s", src, kind, dst,
                  self._ts(), cc, off, " (locked)" if self._rf("tx_timing_locked") else " (searching)")
 
@@ -862,6 +864,7 @@ class DmrEngine(AmbeEngine):
                            D.data_burst(self._lc, self._cc, D.DT_VOICE_LC_HEADER))
         kind = "TG" if group else "private call to"
         self.status.detail = f"TX {src} -> {kind} {dst} on {cli.network}"
+        self.tx_heard(src, f"{'TG' if kind == 'TG' else 'Private'} {dst}")
         log.info("DMR network TX ID %d -> %s %d on %s %s, timeslot %d", src, kind, dst, cli.network,
                  cli.host, cli.slot)
 

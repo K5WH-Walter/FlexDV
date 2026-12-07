@@ -135,6 +135,7 @@ class ModeEngine:
         self._tx_dry, self._tx_fed = [0, 0], False
         self.status.state = "net-tx" if self.network_mode else "tx"
         self.release_ptt = False
+        self._tx_entry = None
         self.on_tx_start()
 
     def end_tx(self) -> None:
@@ -156,6 +157,9 @@ class ModeEngine:
                      "(aim for peaks near -6 dBFS after it)", self.short, db(pk), db(np.sqrt(ss / n)), gain)
         self._tx_ending = True
         self._tx_end_time = time.monotonic()
+        if self._tx_entry and getattr(self.ctx, "heard", None) is not None:
+            self.ctx.heard.tx_ended(self._tx_entry)
+        self._tx_entry = None
         self.on_tx_end()
 
     _tx_dry = None
@@ -387,6 +391,18 @@ class ModeEngine:
         if getattr(self.ctx, "heard", None) is not None:
             self.ctx.heard.touch(self.short)
         self.speaker.write(self._interp(pcm) * gain)
+
+    def tx_heard(self, src, dst: str = "") -> None:
+        """Our own over, for the heard list (marked TX; timed until unkey)."""
+        if getattr(self.ctx, "heard", None) is None:
+            return
+        try:
+            self._tx_entry = self.ctx.heard.transmitted(self.short, str(src), dst,
+                                                        "Net" if self.network_mode else "RF")
+        except Exception:
+            log.exception("heard log (TX)")
+
+    _tx_entry = None
 
     def heard(self, src: str, dst: str = "", quality: float | None = None) -> None:
         if src and src != self.status.last_heard:

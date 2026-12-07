@@ -137,6 +137,7 @@ class YsfEngine(AmbeEngine):
             self._net_send(Y.frame(Y.Fich(fi=Y.FI_HEADER, fn=0, ft=6, dt=self._dt(), dgid=0),
                                    Y.header_payload("ALL", me)))
             self.status.detail = f"TX {me} -> {self.ctx.config.get('ysf', 'network', 'reflector', default='')}"
+            self.tx_heard(me, self.ctx.config.get('ysf', 'network', 'reflector', default=''))
             log.info("Fusion network TX %s -> reflector %s:%d", me, cli.host, cli.port)
             return
         me = self.ctx.callsign
@@ -148,6 +149,7 @@ class YsfEngine(AmbeEngine):
         hdr = Y.frame(self._fich(Y.FI_HEADER), Y.header_payload(self._dest(), me))
         self.modulator.write(self.mod(Y.bytes_to_symbols(b"\x77" * pre + hdr)))
         self.status.detail = f"TX {me} (DG-ID {self._rf('dg_id_tx', 0)})"
+        self.tx_heard(me, f"DG-ID {self._rf('dg_id_tx', 0)}")
         log.info("Fusion TX header %s -> %s, DG-ID %s, polarity %s, voice %s", me, self._dest(),
                  self._rf("dg_id_tx", 0), "inverted" if self.tx_inverted() else "normal",
                  "VW (IMBE full rate)" if self._vw_tx else "DN")

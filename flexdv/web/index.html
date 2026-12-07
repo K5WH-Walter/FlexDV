@@ -85,6 +85,8 @@
   #heard-table td { padding: 5px 6px; border-top: 1px solid var(--line); font-size: 13px; vertical-align: top; }
   #heard-table td.c { font: 600 14px ui-monospace, Menlo, monospace; color: var(--accent); white-space: nowrap; }
   #heard-table tr.now td { background: rgba(63, 185, 80, .10); }
+  #heard-table tr.tx td { background: rgba(248, 81, 73, .08); }
+  #heard-table tr.tx td.v { color: var(--bad); font-weight: 600; }
   #heard-table td.m, #heard-table td.t { font-family: ui-monospace, Menlo, monospace; white-space: nowrap; color: var(--muted); }
   .pill.rx { color: #0f1419; background: var(--ok); border-color: var(--ok); }
   @media (max-width: 600px) { .kv { grid-template-columns: 110px 1fr; } main { padding: 12px; } }
@@ -1013,10 +1015,10 @@ async function pollHeard() {
     if (sig !== heardSig) {
       heardSig = sig;
       const tb = $("#heard-table tbody"); tb.innerHTML = "";
-      h.log.forEach(e => tb.append(el("tr", {class: e.now ? "now" : ""},
+      h.log.forEach(e => tb.append(el("tr", {class: e.tx ? "tx" : (e.now ? "now" : "")},
         el("td", {class: "t", text: hhmm(e.first)}), el("td", {class: "m", text: MODE_NAME[e.mode] || e.mode}),
         el("td", {class: "c", text: e.call || e.src}), el("td", {text: e.name || ""}), el("td", {text: e.location || ""}),
-        el("td", {class: "m", text: e.id || ""}), el("td", {class: "m", text: e.dst || ""}), el("td", {class: "m", text: e.via}),
+        el("td", {class: "m", text: e.id || ""}), el("td", {class: "m", text: e.dst || ""}), el("td", {class: "m v", text: e.via}),
         el("td", {class: "m", text: e.seconds.toFixed(0)}))));
       if (!h.log.length) tb.append(el("tr", {}, el("td", {colspan: "9", class: "t", text: "No stations heard yet."})));
     }

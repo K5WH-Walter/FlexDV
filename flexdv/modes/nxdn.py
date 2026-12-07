@@ -180,6 +180,7 @@ class NxdnEngine(AmbeEngine):
             for _ in range(2):
                 cli.send_data(N.net_header(self._ran(), self._call), self._call.src, self._call.dst)
             self.status.detail = f"TX ID {self._call.src} -> TG {self._call.dst} (network)"
+            self.tx_heard(self._call.src, f"TG {self._call.dst}")
             log.info("NXDN network TX ID %d -> TG %d at %s:%d", self._call.src, self._call.dst, cli.host, cli.port)
             return
         if not self._my_id():
@@ -196,6 +197,7 @@ class NxdnEngine(AmbeEngine):
         hdr = N.header_frame(self._ran(), self._call)
         self.modulator.write(self.mod(self._symbols(bytes([SYNC_BYTE]) * pre + PREAMBLE + hdr)))
         self.status.detail = f"TX ID {self._call.src} -> TG {self._call.dst} (RAN {self._ran()})"
+        self.tx_heard(self._call.src, f"TG {self._call.dst}")
         log.info("NXDN TX header ID %d -> TG %d, RAN %d, polarity %s%s, VCALL %s", self._call.src,
                  self._call.dst, self._ran(), "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "", self._call.to_bytes().hex())

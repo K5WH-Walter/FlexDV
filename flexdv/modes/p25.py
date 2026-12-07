@@ -179,6 +179,7 @@ class P25Engine(ModeEngine):
             self._net = cli
             self._lc = P.LinkControl(src=self._my_id(), dst=cli.tg)
             self.status.detail = f"TX ID {self._lc.src} -> TG {self._lc.dst} (network)"
+            self.tx_heard(self._lc.src, f"TG {self._lc.dst}")
             log.info("P25 network TX ID %d -> TG %d at %s:%d", self._lc.src, self._lc.dst, cli.host, cli.port)
             return
         self._lc = P.LinkControl(src=self._my_id(), dst=self._tg())
@@ -188,6 +189,7 @@ class P25Engine(ModeEngine):
         hdu = P.hdu_frame(self._nac(), self._lc)
         self.modulator.write(self.mod(P.bytes_to_symbols(b"\x77" * pre + hdu)))
         self.status.detail = f"TX ID {self._lc.src} -> TG {self._lc.dst} (NAC {self._nac():03X})"
+        self.tx_heard(self._lc.src, f"TG {self._lc.dst}")
         log.info("P25 TX header ID %d -> TG %d, NAC %03X, polarity %s%s", self._lc.src, self._lc.dst,
                  self._nac(), "inverted" if self.tx_inverted() else "normal",
                  " (following the station heard)" if self._follow() else "")
