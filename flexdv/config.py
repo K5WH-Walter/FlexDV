@@ -114,6 +114,7 @@ DEFAULTS: dict[str, Any] = {
             "rpt1": "",            # repeater callsign + module, e.g. "W5HN   B"
             "rpt2": "",            # gateway, e.g. "W5HN   G"
             "learned_rpt1": "", "learned_rpt2": "",  # duplex with RPT1 blank: the repeater last heard
+            "repeaters": [],       # saved RPT1/RPT2 pairs for the page's lists: [{"rpt1": "W5HN   B", "rpt2": "W5HN   G"}]
             "urcall": "CQCQCQ",
             "my_suffix": "",
             "message": "",         # 20-char slow-data text
@@ -260,6 +261,11 @@ class Config:
                 srf = saved.get(mode, {}).get("rf", {}) if isinstance(saved.get(mode), dict) else {}
                 if "access" not in srf and float(srf.get("repeater_offset_khz", 0) or 0):
                     self._data[mode]["rf"]["access"] = "duplex"
+            drf = self._data["dstar"]["rf"]
+            if "repeaters" not in (saved.get("dstar", {}).get("rf", {}) if isinstance(saved.get("dstar"), dict) else {}) \
+                    and str(drf.get("rpt1", "")).strip():
+                # v0.18.20 keeps a list of repeaters; start it with the one already set
+                drf["repeaters"] = [{"rpt1": drf.get("rpt1", ""), "rpt2": drf.get("rpt2", "")}]
             if int(saved.get("config_version", 1)) < 2:
                 # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
                 # data on the FLEX-8000, so move to the waveform stream once.
@@ -375,7 +381,23 @@ class Config:
         self._listeners.append(fn)
 
 
+def _validate_dstar_repeaters(c: dict) -> list[str]:
+    reps = ((c.get("dstar") or {}).get("rf") or {}).get("repeaters")
+    if reps is None:
+        return []
+    if not isinstance(reps, list) or not all(isinstance(r, dict) for r in reps):
+        return ["D-STAR saved repeaters must be a list of RPT1/RPT2 pairs."]
+    if any(len(str(r.get("rpt1", ""))) > 8 or len(str(r.get("rpt2", ""))) > 8 for r in reps):
+        return ["D-STAR RPT1 and RPT2 are at most 8 characters."]
+    return []
+
+
 def validate(c: dict) -> list[str]:
+    errs = _validate_dstar_repeaters(c)
+    return errs + _validate(c)
+
+
+def _validate(c: dict) -> list[str]:
     errs: list[str] = []
     if c.get("ysf", {}).get("voice_mode", "dn") not in ("dn", "vw"):
         errs.append("Fusion voice mode must be dn or vw.")

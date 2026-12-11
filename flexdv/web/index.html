@@ -232,8 +232,8 @@
     <div data-show="dstar:rf">
       <p class="hint">Through the transverter to another D-STAR radio, a repeater or a hotspot. For simplex radio-to-radio, leave RPT1 and RPT2 blank (FlexDV sends DIRECT) and URCALL at CQCQCQ. The dial shows the D-STAR channel. To link a reflector through a repeater or hotspot, pick it in the URCALL list (REF, XRF, DCS and XLX) with the module next to it, key up once, then pick <span class="mono">CQCQCQ</span> again. Unlink, Echo and Info are in the same list.</p>
       <div class="grid">
-        <label title="Blank in Duplex: FlexDV uses the repeater it last heard on the frequency.">RPT1 (repeater + module)<input data-k="dstar.rf.rpt1" maxlength="8" placeholder="W5XYZ  B"></label>
-        <label>RPT2 (gateway)<input data-k="dstar.rf.rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
+        <label title="Pick a repeater you've used, or choose 'New repeater' and type its callsign and module (e.g. W5XYZ B); it's added to this list when you Save. Picking one also sets its RPT2. Blank in Duplex: FlexDV uses the repeater it last heard on the frequency.">RPT1 (repeater)<input data-k="dstar.rf.rpt1" data-pick="dstar-rpt1" maxlength="8" placeholder="W5XYZ  B"><small id="dstar-rpt-info"></small></label>
+        <label title="The gateway: the repeater's callsign with G. Filled in when you pick a saved repeater.">RPT2 (gateway)<input data-k="dstar.rf.rpt2" data-pick="dstar-rpt2" maxlength="8" placeholder="W5XYZ  G"></label>
         <label title="CQCQCQ to talk, or a link command for the repeater or hotspot: pick a reflector and the module next to it, key up once, then go back to CQCQCQ.">URCALL<input data-k="dstar.rf.urcall" data-pick="dstar-ur" maxlength="8" placeholder="8 characters"><small id="dstar-ur-info"></small></label>
         <label data-urlink="dstar">Link module<select id="dstar-link-mod" data-modsel="dstar"></select></label>
         <label>MY suffix<input data-k="dstar.rf.my_suffix" maxlength="4"></label>
@@ -564,6 +564,10 @@ function bindInputs() {
       if (k === "dmr.rf.timeslot" || k === "dmr.network.timeslot" || k === "radio.daxiq_channel" || k === "radio.daxiq_rate") val = Number(val);
       if (k === "dmr.network.talkgroup" || k === "dmr.rf.talkgroup") { const n = parseInt(String(val).trim(), 10); val = isNaN(n) ? 0 : n; inp.value = String(val); }
       set(cfg, k, val); touch();
+      if (k === "dstar.rf.rpt1") {          // a saved repeater brings its own gateway
+        const m = (cfg.dstar.rf.repeaters || []).find(r => rptNorm(r.rpt1) === rptNorm(val));
+        if (m) { cfg.dstar.rf.rpt2 = m.rpt2 || ""; render(); }
+      }
       if (k.endsWith(".rf.access") && val === "duplex") {
         const rf = cfg[k.split(".")[0]].rf, f = window.radioMHz || 0;
         if (!Number(rf.repeater_offset_khz)) {
@@ -831,6 +835,10 @@ function fillModSel(mode, cur) {
   $$(`[data-urlink="${mode}"]`).forEach(e => e.style.display = t ? "" : "none");
   return sel.value || "A";
 }
+const rptNorm = v => String(v || "").toUpperCase().trim().replace(/\s+/g, " ");
+// "w5hn b" -> "W5HN   B": the module letter belongs in the 8th place (as the radio sends it)
+const rptFmt = v => { const p = rptNorm(v).split(" ");
+  return p.length === 2 && p[1].length === 1 && p[0].length <= 7 ? p[0].padEnd(7) + p[1] : rptNorm(v).slice(0, 8); };
 function fillPicks() {
   if (!cfg) return;
   const net = cfg.dmr.network.network || "brandmeister", rnet = cfg.dmr.rf.tg_list || "brandmeister";
@@ -869,6 +877,21 @@ function fillPicks() {
       const t = linkTarget("dstar", inp.value);
       $("#dstar-ur-info").textContent = t ? `Links the repeater to ${t.name} module ${t.mod}. Key up once, then go back to CQCQCQ.` : "";
     }
+    else if (kind === "dstar-rpt1" || kind === "dstar-rpt2") {
+      const reps = cfg.dstar.rf.repeaters || [], two = kind === "dstar-rpt2";
+      const items = [], seen = new Set();
+      reps.forEach(r => { const v = two ? r.rpt2 : r.rpt1; if (v && !seen.has(rptNorm(v))) { seen.add(rptNorm(v));
+        items.push([v, two ? v : (r.rpt2 ? `${v}  / ${r.rpt2}` : v)]); } });
+      fillPick(inp, [["Your repeaters", items]], `${kind}:${JSON.stringify(reps)}`,
+               two ? "Other: type a gateway (callsign + G)..." : "New repeater: type callsign + module...");
+      if (!two) {
+        const info = $("#dstar-rpt-info"), cur = rptNorm(inp.value), i = reps.findIndex(r => rptNorm(r.rpt1) === cur);
+        info.innerHTML = "";
+        if (cur && i >= 0) info.append(el("a", {href: "#", text: "remove from list", style: "color:var(--muted)", on: {click: e => { e.preventDefault();
+          reps.splice(i, 1); cfg.dstar.rf.repeaters = reps; touch(); render(); msg("Removed from the list: Save to keep the change.", ""); }}}));
+        else if (cur) info.textContent = "added to the list when you Save";
+      }
+    }
     else if (kind === "m17-dest") {
       const mod = fillModSel("m17", inp.value), L = reflLists.m17;
       const names = L ? L.reflectors.map(r => r.name).filter(n => /^M17-[0-9A-Z]{3}$/.test(n)) : [];
@@ -883,6 +906,18 @@ function fillPicks() {
 }
 
 $("#save").onclick = async () => {
+  {   // D-STAR: a repeater typed in goes on the list (or updates its gateway)
+    const rf = cfg.dstar.rf;
+    if (rf.rpt1) rf.rpt1 = rptFmt(rf.rpt1);
+    if (rf.rpt2) rf.rpt2 = rptFmt(rf.rpt2);
+    const r1 = String(rf.rpt1 || "").trim(), was = loaded.dstar.rf;
+    rf.repeaters = rf.repeaters || [];
+    // only a repeater typed or picked since the last Save (one just removed stays removed)
+    const changed = rptNorm(rf.rpt1) !== rptNorm(was.rpt1) || rptNorm(rf.rpt2) !== rptNorm(was.rpt2);
+    if (r1 && changed) { const m = rf.repeaters.find(r => rptNorm(r.rpt1) === rptNorm(r1));
+      if (!m) rf.repeaters.push({rpt1: rf.rpt1, rpt2: rf.rpt2 || ""});
+      else if (rptNorm(m.rpt2) !== rptNorm(rf.rpt2)) m.rpt2 = rf.rpt2 || ""; }
+  }
   const body = changes(cfg, loaded) || {};
   body.dmr = body.dmr || {}; body.dmr.network = body.dmr.network || {};
   body.dmr.network.password = $("#bm-pw").value;   // blank keeps the stored one

@@ -3769,3 +3769,16 @@ def test_held_tx_filter_restored_at_start_up_when_not_in_a_flexdv_mode(cfg):
         return radio.commands
     cmds = asyncio.run(go())
     assert "transmit set filter_low=150 filter_high=2850" in cmds and cfg.get("radio", "held_txfilter") == ""
+
+
+def test_dstar_repeater_list_starts_with_the_repeater_already_set(tmp_path):
+    """K5WH: a list of D-STAR repeaters on the page; an existing RPT1/RPT2 starts it."""
+    import json as _json
+    from flexdv.config import Config, validate
+    p = tmp_path / "config.json"
+    p.write_text(_json.dumps({"dstar": {"rf": {"rpt1": "W5HN   B", "rpt2": "W5HN   G"}}}))
+    c = Config(p)
+    assert c.get("dstar", "rf", "repeaters") == [{"rpt1": "W5HN   B", "rpt2": "W5HN   G"}]
+    assert not validate({"dstar": {"rf": {"repeaters": [{"rpt1": "K5WH   C", "rpt2": "K5WH   G"}]}}})
+    assert validate({"dstar": {"rf": {"repeaters": [{"rpt1": "TOOLONGCALL", "rpt2": ""}]}}})
+    assert validate({"dstar": {"rf": {"repeaters": "W5HN"}}})
