@@ -881,7 +881,7 @@ function fillPicks() {
       const reps = cfg.dstar.rf.repeaters || [], two = kind === "dstar-rpt2";
       const items = [], seen = new Set();
       reps.forEach(r => { const v = two ? r.rpt2 : r.rpt1; if (v && !seen.has(rptNorm(v))) { seen.add(rptNorm(v));
-        items.push([v, two ? v : (r.rpt2 ? `${v}  / ${r.rpt2}` : v)]); } });
+        items.push([v, v]); } });
       fillPick(inp, [["Your repeaters", items]], `${kind}:${JSON.stringify(reps)}`,
                two ? "Other: type a gateway (callsign + G)..." : "New repeater: type callsign + module...");
       if (!two) {
