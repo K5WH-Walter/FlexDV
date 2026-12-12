@@ -3782,3 +3782,57 @@ def test_dstar_repeater_list_starts_with_the_repeater_already_set(tmp_path):
     assert not validate({"dstar": {"rf": {"repeaters": [{"rpt1": "K5WH   C", "rpt2": "K5WH   G"}]}}})
     assert validate({"dstar": {"rf": {"repeaters": [{"rpt1": "TOOLONGCALL", "rpt2": ""}]}}})
     assert validate({"dstar": {"rf": {"repeaters": "W5HN"}}})
+
+
+def test_lists_saved_from_parallel_downloads(tmp_path, caplog):
+    """In the radio's container every list downloaded at once and most saves failed
+    ('flexdv-lists.tmp -> flexdv-lists.json: No such file'): the threads shared one
+    temp file. Saves now take turns and the cache ends up holding every list."""
+    import json
+    from flexdv.net.lists import Lists
+    p = tmp_path / "flexdv-lists.json"
+    gate = threading.Barrier(4)
+
+    def text(u):
+        gate.wait(timeout=5)
+        return "M17-138\t103.195.7.20\t17000\nYSF001\t1.2.3.4\t42000\n"
+    L = Lists(p, fetch=lambda u: {}, autostart=False, fetch_text=text)
+    keys = ["m17_hosts"] * 4               # same list four times: every one saves
+    import flexdv.net.lists as lm
+    real_write = lm.Path.write_text
+
+    def slow_write(self, *a, **k):          # widen the window the race needed
+        r = real_write(self, *a, **k)
+        time.sleep(0.02)
+        return r
+    lm.Path.write_text = slow_write
+    try:
+        ts = [threading.Thread(target=L.refresh, args=(k,)) for k in keys]
+        [t.start() for t in ts]
+        [t.join(10) for t in ts]
+    finally:
+        lm.Path.write_text = real_write
+    assert "could not save the list cache" not in caplog.text
+    saved = json.loads(p.read_text())
+    assert saved["m17_hosts"]["items"]
+
+
+def test_config_folder_made_when_the_volume_is_missing(tmp_path, monkeypatch):
+    """The radio started the container without /data: settings must still save."""
+    from flexdv.config import default_path
+    target = tmp_path / "data" / "flexdv.json"
+    monkeypatch.setenv("FLEXDV_CONFIG", str(target))
+    assert default_path() == target and target.parent.is_dir()
+    blocked = tmp_path / "file"
+    blocked.write_text("x")                 # a parent that can't be a folder
+    monkeypatch.setenv("FLEXDV_CONFIG", str(blocked / "flexdv.json"))
+    p = default_path()
+    assert p.name == "flexdv.json" and p.parent != blocked and p.parent.is_dir()
+
+
+def test_usb_report_says_what_the_host_sees(monkeypatch):
+    import glob as g
+    from flexdv.ambe import dv3000 as d
+    monkeypatch.setattr(d.glob, "glob", lambda pat: [])
+    r = d.usb_report()
+    assert "Serial ports: none" in r

@@ -223,15 +223,18 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 def default_path() -> Path:
     env = os.environ.get("FLEXDV_CONFIG")
+    candidates = [Path("/data"), Path.home() / ".config" / "flexdv", Path("/tmp/flexdv")]
     if env:
-        return Path(env)
-    for candidate in (Path("/data"), Path.home() / ".config" / "flexdv"):
+        # the radio may start the container without its /data volume: make the
+        # folder, and fall back to another writable one rather than lose settings
+        candidates.insert(0, Path(env).parent)
+    for candidate in candidates:
         try:
             candidate.mkdir(parents=True, exist_ok=True)
             probe = candidate / ".write-test"
             probe.write_text("ok")
             probe.unlink()
-            return candidate / "flexdv.json"
+            return candidate / (Path(env).name if env else "flexdv.json")
         except OSError:
             continue
     return Path("flexdv.json")

@@ -382,6 +382,32 @@ class DV3000:
         self.t.close()
 
 
+def usb_report() -> str:
+    """What USB this host can see: the kernel's device list (/sys) and the serial
+    device files (/dev). Inside a container these can differ: a stick shown in
+    /sys but with no /dev file is plugged in but not passed through."""
+    import os
+    devs = []
+    for d in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        def rd(n):
+            try:
+                with open(os.path.join(d, n)) as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+        vid, pid = rd("idVendor"), rd("idProduct")
+        if not vid or rd("bDeviceClass") == "09":      # skip interfaces and hubs
+            continue
+        name = " ".join(x for x in (rd("manufacturer"), rd("product")) if x) or "?"
+        devs.append(f"{vid}:{pid} {name}")
+    nodes = sorted({p for g in SERIAL_GLOBS for p in glob.glob(g)})
+    if not os.path.isdir("/sys/bus/usb/devices"):
+        sysinfo = "USB device list not visible here"
+    else:
+        sysinfo = "USB devices: " + ("; ".join(devs) if devs else "none")
+    return f"{sysinfo}. Serial ports: {', '.join(nodes) if nodes else 'none'}"
+
+
 def scan_serial(port: str = "", baud: int = 0) -> DV3000 | None:
     ports = [port] if port else sorted({p for g in SERIAL_GLOBS for p in glob.glob(g)})
     bauds = [baud] if baud else list(BAUDS)
@@ -406,6 +432,7 @@ def scan_serial(port: str = "", baud: int = 0) -> DV3000 | None:
             if dev.open():
                 return dev
             dev.close()
+    log.info("AMBE: no stick answered on USB. %s", usb_report())
     return None
 
 

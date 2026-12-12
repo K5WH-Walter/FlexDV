@@ -235,6 +235,7 @@ class Lists:
         self._fetch = fetch
         self._fetch_text = fetch_text
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()
         self._data: dict = {}
         self._tried: dict[str, float] = {}
         self._busy: set[str] = set()
@@ -289,15 +290,19 @@ class Lists:
             return False
         with self._lock:
             self._data[key] = {"items": items, "time": time.time(), "source": "live"}
-            snapshot = json.dumps(self._data)
         if self.path:
-            try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self.path.with_suffix(".tmp")
-                tmp.write_text(snapshot)
-                tmp.replace(self.path)
-            except OSError as e:
-                log.warning("could not save the list cache: %s", e)
+            # the lists download in parallel threads: one save at a time, each
+            # writing the latest of everything (they used to share one temp file)
+            with self._save_lock:
+                with self._lock:
+                    snapshot = json.dumps(self._data)
+                try:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = self.path.with_suffix(".tmp")
+                    tmp.write_text(snapshot)
+                    tmp.replace(self.path)
+                except OSError as e:
+                    log.warning("could not save the list cache: %s", e)
         log.info("updated %s: %d entries", key, len(items))
         return True
 

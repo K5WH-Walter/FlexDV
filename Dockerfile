@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libcodec2-1.0 \
 COPY --from=libm17 /libm17.so /usr/local/lib/libm17.so
 COPY --from=libimbe /libimbe.so /usr/local/lib/libimbe.so
 COPY flexdv /app/flexdv
+RUN mkdir -p /data
 ENV PYTHONPATH=/app LIBM17=/usr/local/lib/libm17.so LIBIMBE=/usr/local/lib/libimbe.so FLEXDV_CONFIG=/data/flexdv.json PYTHONUNBUFFERED=1
 VOLUME /data
 EXPOSE 8017/tcp
