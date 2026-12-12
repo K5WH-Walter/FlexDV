@@ -27,7 +27,7 @@ Each mode works one of two ways, chosen on the configuration page:
 
 A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - DMR talkgroups, Brandmeister master, and hotspot security password
-- D-STAR repeater, URCALL, reflectors, and modules
+- D-STAR repeater (DTR), URCALL, reflectors, and modules
 - YSF, NXDN and P25 reflectors
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
