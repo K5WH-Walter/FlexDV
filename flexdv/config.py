@@ -46,6 +46,7 @@ DEFAULTS: dict[str, Any] = {
         "txfilter_restore": "previous",   # previous (what it was) | fixed (the two values below)
         "txfilter_restore_lo": 100,
         "txfilter_restore_hi": 2900,
+        "dstar_mode_name": "DSTR", # name D-STAR registers under in the radio's mode list
         "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
         "tx_test_level": 0.5,
     },
@@ -459,6 +460,13 @@ def _validate(c: dict) -> list[str]:
         errs.append("DAX IQ channel must be 1-4.")
     if "daxiq_rate" in r and int(r["daxiq_rate"]) not in (24, 48, 96, 192):
         errs.append("DAX IQ rate must be 24, 48, 96 or 192 kSPS.")
+    if "dstar_mode_name" in r:
+        n = str(r["dstar_mode_name"]).upper()
+        if not (2 <= len(n) <= 4 and n.isalnum() and n.isascii()):
+            errs.append("D-STAR mode name must be 2-4 capital letters or digits.")
+        elif n in ("DMR", "YSF", "NXDN", "P25", "M17", "FM", "NFM", "DFM", "AM", "SAM", "USB",
+                   "LSB", "CW", "DIGU", "DIGL", "RTTY", "FDV", "FDVU", "FDVL"):
+            errs.append(f"D-STAR mode name {n} is already used by another mode.")
     amb = c.get("ambe", {})
     if "mode" in amb and amb["mode"] not in ("auto", "usb", "network"):
         errs.append("AMBE location must be auto, usb or network.")

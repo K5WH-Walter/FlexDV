@@ -3836,3 +3836,35 @@ def test_usb_report_says_what_the_host_sees(monkeypatch):
     monkeypatch.setattr(d.glob, "glob", lambda pat: [])
     r = d.usb_report()
     assert "Serial ports: none" in r
+
+
+def test_dstar_can_register_under_another_mode_name(cfg):
+    """K5WH: programs other than SmartSDR list DSTR but won't select it. With the
+    name changed, the radio's mode list says DSTA and a slice set to DSTA runs D-STAR."""
+    from flexdv.modes.dstar import DstarEngine
+    cfg.update({"radio": {"dstar_mode_name": "DSTA"}})
+
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        ctx = WaveformContext(cfg)
+        eng = DstarEngine(ctx)
+        wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DSTA tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 pan=0x40000000 in_use=1")
+        await asyncio.sleep(1.0)
+        state = (wf.active_mode, wf.active_slice, wf.slices[0].mode)
+        await wf.stop()
+        return radio.commands, state
+    cmds, (mode, sl, smode) = asyncio.run(go())
+    assert any(c.startswith("waveform create name=FlexDV-DSTR mode=DSTA ") or
+               (c.startswith("waveform create") and " mode=DSTA " in c) for c in cmds)
+    assert mode == "DSTR" and sl == 0 and smode == "DSTR"
+
+
+def test_dstar_mode_name_is_checked():
+    from flexdv.config import _validate
+    assert not _validate({"radio": {"dstar_mode_name": "DSTA"}})
+    assert not _validate({"radio": {"dstar_mode_name": "dsta"}})       # made upper case
+    for bad in ("D-ST", "DSTARX", "D", "DMR", "FM"):
+        assert _validate({"radio": {"dstar_mode_name": bad}}), bad

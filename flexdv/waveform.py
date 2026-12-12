@@ -115,6 +115,14 @@ class Waveform:
         self.vita_port = vita_port
         self.api = FlexApi(radio_ip, api_port)
         self.engines = {e.short: e for e in engines}
+        # D-STAR's name in the radio's mode list can be changed (some programs
+        # other than SmartSDR won't select a mode called DSTR); FlexDV keeps
+        # calling it DSTR inside and translates at the radio
+        self.radio_names = {k: k for k in self.engines}
+        n = str(ctx.config.get("radio", "dstar_mode_name", default="DSTR") or "DSTR").upper()
+        if "DSTR" in self.radio_names and n != "DSTR":
+            self.radio_names["DSTR"] = n
+        self.from_radio = {v: k for k, v in self.radio_names.items()}
         self.regs: dict[str, Registration] = {}
         self.stream_map: dict[int, tuple[Registration, str]] = {}
         self.packetizers: dict[int, vita.AudioPacketizer] = {}
@@ -217,7 +225,7 @@ class Waveform:
         name = WAVEFORM_PREFIX + engine.short
         await self.api.command(f"waveform remove {name}")
         code, res = await self.api.command(
-            f"waveform create name={name} mode={engine.short} underlying_mode={engine.underlying} version={__version__}")
+            f"waveform create name={name} mode={self.radio_names.get(engine.short, engine.short)} underlying_mode={engine.underlying} version={__version__}")
         if code:
             log.error("could not register %s: %08x %s", name, code, res)
             return
@@ -398,6 +406,8 @@ class Waveform:
 
     def _on_slice(self, sid: int, kv: dict) -> None:
         s = self.slices.setdefault(sid, SliceState())
+        if kv.get("mode") in self.from_radio:
+            kv = dict(kv, mode=self.from_radio[kv["mode"]])
         if "client_handle" in kv:
             s.client_handle = int(kv["client_handle"], 16)
         if "tx" in kv:
