@@ -5,6 +5,9 @@ FlexRadio **FLEX-6000** and **FLEX-8000 / Aurora** radios. It's built for VHF/UH
 transverters such as the Q5 Signal units. You talk on the Flex's own mic and listen on its
 own speaker. There is no PC sound card or DAX in the path.
 
+> **New to FlexDV? Start with the [Quick Start](docs/QUICKSTART.md):** 12 simple steps from a
+> blank SD card to the new modes in SmartSDR, in about 15 to 20 minutes.
+
 > **For now, FlexDV runs on a Raspberry Pi** (or another Linux computer) on the same
 > network as the radio. The Pi registers the modes with the radio and does all the
 > work; the radio's own mic, speaker, PTT and panadapter are used as normal.
@@ -123,7 +126,8 @@ the way FlexRadio's own DAX program does:
 
 ## Install on a Raspberry Pi (FLEX-6000, FLEX-8000 and Aurora)
 
-This is how to run FlexDV today, on any of these radios. The Pi talks to the radio over
+This is how to run FlexDV today, on any of these radios. For a step-by-step walk-through,
+see the [Quick Start](docs/QUICKSTART.md). The Pi talks to the radio over
 the LAN with the same SmartSDR waveform interface FreeDV's network integration uses.
 
 1. **Recommended hardware: Raspberry Pi 4 with 2 GB or more** (a Pi 5 works too), with
