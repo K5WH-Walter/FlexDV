@@ -32,11 +32,11 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
 
-![FlexDV modes in SmartSDR's mode menu: M17, DMR, D-STAR, YSF, NXDN and P25](docs/images/flexdv-mode-options.png)
+![FlexDV modes in SmartSDR's mode menu: M17, DMR, DTR (D-STAR), YSF, NXDN and P25](docs/images/flexdv-mode-options.jpg)
 
-*The FlexDV modes in SmartSDR's mode menu, alongside the radio's own modes. Here D-STAR
-is selected on 444.450 MHz through a UHF transverter. (This picture is from v0.18.21:
-D-STAR now shows as **DTR**, see below.)*
+*The FlexDV modes in SmartSDR's mode menu (M17, DMR, DTR, YSF, NXDN and P25), alongside the
+radio's own modes. Here D-STAR (DTR) is selected on 444.450 MHz through a UHF transverter
+on a FLEX-8600.*
 
 ### Mode names in the radio's mode menu
 
