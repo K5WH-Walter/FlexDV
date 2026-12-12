@@ -560,7 +560,7 @@ def test_old_saved_daxiq_choice_is_migrated(tmp_path):
     p.write_text(json.dumps({"station": {"callsign": "K5WH"}, "m17": {"rf": {"rx_source": "daxiq"}}}))
     c = Config(p)
     assert c.get("m17", "rf", "rx_source") == "waveform" and c.get("station", "callsign") == "K5WH"
-    assert json.loads(p.read_text())["config_version"] == 2
+    assert json.loads(p.read_text())["config_version"] == 3
     c.update({"m17": {"rf": {"rx_source": "daxiq"}}})          # a deliberate choice afterwards sticks
     assert Config(p).get("m17", "rf", "rx_source") == "daxiq"
 
@@ -771,7 +771,7 @@ def test_waveform_dstar_mode_select_sets_up_slice(cfg):
         eng = DstarEngine(ctx)
         wf = Waveform(ctx, [eng], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
         await wf.start()
-        radio.status("slice 0 mode=DSTR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.670000 "
+        radio.status("slice 0 mode=DTR tx=1 client_handle=0x1A2B3C4D RF_frequency=145.670000 "
                      "agc_mode=med agc_threshold=65 in_use=1")
         await asyncio.sleep(0.3)
         radio.status("slice 0 mode=USB in_use=1")
@@ -779,7 +779,7 @@ def test_waveform_dstar_mode_select_sets_up_slice(cfg):
         await wf.stop()
         return radio
     radio = asyncio.run(go())
-    assert any("mode=DSTR" in c and "underlying_mode=DIGU" in c for c in radio.commands)
+    assert any(" mode=DTR " in c and "underlying_mode=DIGU" in c for c in radio.commands)
     assert "filt 0 200 10000" in radio.commands
     assert "slice set 0 xit_on=1 xit_freq=-5000" in radio.commands
     assert "slice set 0 rit_on=1 rit_freq=-5000" in radio.commands
@@ -3868,3 +3868,30 @@ def test_dstar_mode_name_is_checked():
     assert not _validate({"radio": {"dstar_mode_name": "dsta"}})       # made upper case
     for bad in ("D-ST", "DSTARX", "D", "DMR", "FM"):
         assert _validate({"radio": {"dstar_mode_name": bad}}), bad
+
+
+def test_dstar_is_dtr_on_the_radio_and_old_dstr_setting_moves(tmp_path, cfg):
+    """v0.18.24: D-STAR registers as DTR by default; a v0.18.23 config that saved the
+    then-default DSTR moves to DTR once, and a name chosen afterwards is kept."""
+    import json
+    async def go():
+        radio = MockRadio()
+        await radio.start()
+        from flexdv.modes.dstar import DstarEngine
+        ctx = WaveformContext(cfg)
+        wf = Waveform(ctx, [DstarEngine(ctx)], "127.0.0.1", api_port=radio.port, vita_port=radio.vita_port)
+        await wf.start()
+        radio.status("slice 0 mode=DTR tx=1 client_handle=0x1A2B3C4D RF_frequency=444.450000 pan=0x40000000 in_use=1")
+        await asyncio.sleep(1.0)
+        mode = wf.active_mode
+        await wf.stop()
+        return radio.commands, mode
+    cmds, mode = asyncio.run(go())
+    assert any(c.startswith("waveform create") and " mode=DTR " in c for c in cmds) and mode == "DSTR"
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"config_version": 2, "radio": {"dstar_mode_name": "DSTR"}}))
+    c = Config(p); c.load()
+    assert c.get("radio", "dstar_mode_name") == "DTR" and json.loads(p.read_text())["config_version"] == 3
+    p.write_text(json.dumps({"config_version": 3, "radio": {"dstar_mode_name": "DSTR"}}))
+    c = Config(p); c.load()
+    assert c.get("radio", "dstar_mode_name") == "DSTR"

@@ -115,11 +115,11 @@ class Waveform:
         self.vita_port = vita_port
         self.api = FlexApi(radio_ip, api_port)
         self.engines = {e.short: e for e in engines}
-        # D-STAR's name in the radio's mode list can be changed (some programs
-        # other than SmartSDR won't select a mode called DSTR); FlexDV keeps
-        # calling it DSTR inside and translates at the radio
+        # D-STAR shows as DTR in the radio's mode list (programs other than
+        # SmartSDR won't select a mode called DSTR, the old FlexRadio D-STAR
+        # waveform's name); FlexDV keeps calling it DSTR inside and translates
         self.radio_names = {k: k for k in self.engines}
-        n = str(ctx.config.get("radio", "dstar_mode_name", default="DSTR") or "DSTR").upper()
+        n = str(ctx.config.get("radio", "dstar_mode_name", default="DTR") or "DTR").upper()
         if "DSTR" in self.radio_names and n != "DSTR":
             self.radio_names["DSTR"] = n
         self.from_radio = {v: k for k, v in self.radio_names.items()}

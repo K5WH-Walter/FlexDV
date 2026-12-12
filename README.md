@@ -1,9 +1,22 @@
 # FlexDV: multi-mode digital voice waveform for FlexRadio
 
 FlexDV adds **DMR, D-STAR, System Fusion (YSF), NXDN, P25 and M17** as SmartSDR modes on
-FLEX-8000 and Aurora radios. It's built for VHF/UHF through transverters such as the
-Q5 Signal units. You talk on the Flex's own mic and listen on its own speaker. There
-is no PC sound card or DAX in the path.
+FlexRadio **FLEX-6000** and **FLEX-8000 / Aurora** radios. It's built for VHF/UHF through
+transverters such as the Q5 Signal units. You talk on the Flex's own mic and listen on its
+own speaker. There is no PC sound card or DAX in the path.
+
+> **For now, FlexDV runs on a Raspberry Pi** (or another Linux computer) on the same
+> network as the radio. The Pi registers the modes with the radio and does all the
+> work; the radio's own mic, speaker, PTT and panadapter are used as normal.
+> **Running FlexDV inside the radio itself is the goal and is a work in progress**
+> (see [Goal: running inside the radio](#goal-running-inside-the-radio-work-in-progress)).
+> Until then, the Pi is the way to use FlexDV.
+
+| Radio | How FlexDV runs | Status |
+|---|---|---|
+| **FLEX-8000 series / Aurora** | Raspberry Pi on the LAN | ✅ Tested on the air (FLEX-8600) |
+| **FLEX-6000 series** | Raspberry Pi on the LAN | Expected to work (same SmartSDR waveform interface FreeDV uses on the 6000s); not yet tested on the air. Reports welcome. |
+| **Inside the radio** (Docker waveform, FLEX-8000 / Aurora) | Waveform package installed in the radio | 🚧 Work in progress |
 
 Each mode works one of two ways, chosen on the configuration page:
 
@@ -19,15 +32,35 @@ A **web configuration page** at `http://<radio-or-pi-ip>:8017/` sets:
 - M17 reflectors and modules
 - AMBE stick location, levels, and polarity
 
-![FlexDV modes in SmartSDR's mode menu: M17, DMR, DSTR, YSF, NXDN and P25](docs/images/flexdv-mode-options.png)
+![FlexDV modes in SmartSDR's mode menu: M17, DMR, D-STAR, YSF, NXDN and P25](docs/images/flexdv-mode-options.png)
 
 *The FlexDV modes in SmartSDR's mode menu, alongside the radio's own modes. Here D-STAR
-is selected on 444.450 MHz through a UHF transverter.*
+is selected on 444.450 MHz through a UHF transverter. (This picture is from v0.18.21:
+D-STAR now shows as **DTR**, see below.)*
+
+### Mode names in the radio's mode menu
+
+| Mode | Name in the menu |
+|---|---|
+| DMR | DMR |
+| D-STAR | **DTR** |
+| System Fusion | YSF |
+| NXDN | NXDN |
+| P25 | P25 |
+| M17 | M17 |
+
+D-STAR shows as **DTR** (v0.18.24). It was DSTR before, but programs other than SmartSDR
+list a mode called DSTR without letting you select it (DSTR is the name FlexRadio's old
+D-STAR waveform used). With DTR, every program that shows the radio's modes can select it.
+The name can be changed on the **AMBE & Radio** tab (*D-STAR mode name on the radio*).
+A SmartSDR profile saved with D-STAR as DSTR needs saving again.
 
 ## Status of this build
 
 Every mode works on RF and on the network, tested on the air by K5WH with a FLEX-8600,
-a Q5 UHF transverter and an MMDVM repeater (444.450 MHz, +5 MHz).
+a Q5 UHF transverter, an MMDVM repeater (444.450 MHz, +5 MHz) and FlexDV on a Raspberry Pi.
+AMBE sticks tested: Northwest Digital Radio ThumbDV and DVMEGA DVstick 30 (both on USB
+to the Pi, found automatically), and AMBEserver on the network.
 
 | Mode | RF (simplex / repeater) | Network | Vocoder |
 |---|---|---|---|
@@ -85,56 +118,36 @@ the way FlexRadio's own DAX program does:
   slices or GUI clients.
 - Keep the slice near the panadapter centre: within ±20 kHz at 48 kS/s, ±80 kHz at
   192 kS/s.
-- DAX IQ can't reach a waveform running *inside* the radio. Use the Raspberry Pi
-  install for receive.
+- DAX IQ can't reach a waveform running *inside* the radio. That's one reason the
+  Raspberry Pi is needed for now.
 
-## Install on a FLEX-8000 / Aurora
+## Install on a Raspberry Pi (FLEX-6000, FLEX-8000 and Aurora)
 
-1. Download `flexdv-waveform-<version>.tar.gz` from Releases. **Don't unzip it.**
-2. In SmartSDR, open **Tools → Waveforms → Docker → Install** and choose the file.
-3. M17, DMR, DSTR, YSF and NXDN appear as slice modes.
-4. Open `http://<radio-ip>:8017/` and fill in your callsign, DMR ID and reflectors.
-5. Plug the DVSI stick into the radio's USB port. Or run AMBEserver on a PC/Pi and
-   enter its address on the **AMBE & Radio** tab.
-
-Transverter: set up the Q5 as an XVTR in SmartSDR as usual. FlexDV sees the real
-VHF/UHF frequency.
-
-### Run on a Raspberry Pi (recommended for receive on the FLEX-8000)
-
-A waveform running *inside* the radio gets a receive stream too narrow for 9 kHz
-modes, and the radio can't send it DAX IQ. On a Pi on the same LAN, receive goes
-through DAX IQ and transmit through the waveform. FreeDV supports FLEX-6000 radios
-the same way.
+This is how to run FlexDV today, on any of these radios. The Pi talks to the radio over
+the LAN with the same SmartSDR waveform interface FreeDV's network integration uses.
 
 1. **Recommended hardware: Raspberry Pi 4 with 2 GB or more** (a Pi 5 works too), with
    **Raspberry Pi OS 64-bit (Bookworm or later)**, on wired Ethernet to the same network
    as the radio. A Pi 3B should manage one mode at a time, with less headroom (P25 voice
    and M17's Codec2 run in software on the Pi); Wi-Fi is not recommended, as late audio
    packets leave gaps in what you transmit.
-2. In SmartSDR, **uninstall the FlexDV waveform from the radio** (Tools → Waveforms),
-   so only one copy registers the modes.
+2. If you installed the FlexDV waveform package in the radio (FLEX-8000 / Aurora), you
+   can leave it or remove it: inside the radio it only offers the AMBE relay and
+   registers no modes, so it doesn't clash with the Pi.
 3. On the Pi, with your radio's IP address:
    ```
    curl -fsSL https://raw.githubusercontent.com/K5WH-Walter/FlexDV/main/scripts/install-pi.sh | sudo bash -s -- 192.168.3.82
    ```
 4. Open the configuration page at `http://<pi-address>:8017/`. FlexDV starts at boot.
    Log: `journalctl -u flexdv -f`. Update: run the same command again.
+5. Plug the AMBE stick (ThumbDV, DVstick 30 or another AMBE-3000 stick) into the Pi's
+   USB port. It's found automatically at 460800, 230400 or 921600 baud. Or run
+   AMBEserver elsewhere on the LAN and enter its address on the **AMBE & Radio** tab.
+   P25 and M17 don't need a stick.
+6. The modes appear in the radio's mode menu (see the table above, D-STAR is **DTR**).
 
-### AMBE stick plugged into the radio (FlexDV on the Pi)
-
-D-STAR, DMR, Fusion and NXDN need the DVSI stick for every voice frame. If the stick
-is in the radio's USB port while FlexDV runs on the Pi:
-
-1. Install the FlexDV waveform package in the radio as well (SmartSDR → Waveforms).
-   Inside the radio it starts as an **AMBE relay only**: it registers no modes, so it
-   doesn't clash with the Pi. Its page at `http://<radio-ip>:8017/` shows "AMBE relay".
-2. On the Pi's page, AMBE vocoder: set **Network host** to the radio's IP address.
-   FlexDV tries the AMBEserver port (UDP 2460) first, then a tunnel over port 8017.
-3. Press **Search for stick now**. The header should show `AMBE: FlexDV relay ...`.
-
-If the radio doesn't let the container see the USB stick, plug the stick into the Pi
-instead. It's found automatically.
+Transverter: set up the Q5 as an XVTR in SmartSDR as usual. FlexDV sees the real
+VHF/UHF frequency.
 
 ### Docker on a Pi or PC (alternative)
 
@@ -143,6 +156,32 @@ docker load < flexdv-waveform-<version>.tar.gz     # or build: docker build -t f
 SSDR_RADIO_ADDRESS=192.168.1.20 scripts/run-on-pi.sh
 ```
 
+## Goal: running inside the radio (work in progress)
+
+The goal is for FlexDV to run entirely inside a FLEX-8000 or Aurora as a Docker waveform
+(SmartSDR **Tools → Waveforms → Docker → Install**), with the AMBE stick in the radio's
+USB port and no Pi. That isn't possible yet. **Use the Raspberry Pi install above in the
+meantime.**
+
+Each release still builds the in-radio package (`flexdv-waveform-<version>.tar.gz` on the
+Releases page, installed without unzipping). Installed in the radio today, it starts as an
+**AMBE relay only**: it registers no modes, and its page at `http://<radio-ip>:8017/`
+shows "AMBE relay". What's in the way, as found on K5WH's FLEX-8600:
+
+1. **Receive.** Inside the radio the waveform receive stream is too narrow for 9 kHz
+   digital modes, and the radio can't send DAX IQ to a container. The Pi gets DAX IQ
+   over the LAN.
+2. **The AMBE stick in the radio's USB port.** The radio sees the stick (FTDI 0403:6015
+   shows in the container's USB device list), but no `/dev/ttyUSB` port is passed into
+   the container, so FlexDV can't open it (tested with v0.18.22). This needs USB serial
+   passthrough for Docker waveforms from FlexRadio; it has been requested. The old
+   6000-series D-STAR waveform could use a ThumbDV in the radio. When passthrough
+   arrives, the relay finds the stick by itself, and the Pi can use it by setting the
+   AMBE **Network host** to the radio's IP address (UDP 2460, or a tunnel over port 8017).
+
+On the FLEX-6000 series FlexDV runs on the Pi only; Docker waveforms inside the radio are
+a FLEX-8000 / Aurora feature.
+
 ## Things to confirm on a real radio
 
 These can't be proven without hardware or FlexRadio's input:
@@ -150,16 +189,17 @@ These can't be proven without hardware or FlexRadio's input:
 1. **`underlying_mode=DFM`**. The FlexRadio ThumbDV D-STAR waveform used this flat
    FM-discriminator mode, and the modems depend on it. Confirm that 8000/Aurora
    firmware still offers it. If not, the fallback is to run over DIGU and FM-demodulate in software.
-2. **USB passthrough into the waveform container.** Can the container see `/dev/ttyUSB*`
-   when the stick is in the radio? It worked for the old 6000-series waveform. Until
-   FlexRadio confirms it for Docker waveforms, use AMBEserver on the LAN. Auto mode
-   falls back to it by itself.
-3. **Container networking and storage.** Port 8017 must be reachable on the radio's IP,
-   and `/data` must survive a reboot. If `/data` isn't writable, settings fall back to the home folder.
+2. **USB passthrough into the waveform container.** Answered on a FLEX-8600: not yet
+   (see the goal section above). Use the stick on the Pi, or AMBEserver on the LAN.
+3. **Container networking and storage.** Port 8017 is reachable on the radio's IP. If the
+   radio starts the container without `/data`, FlexDV creates it or uses another writable
+   folder (v0.18.22); whether it survives a reboot is still to be checked.
 4. **Several waveforms from one client.** The FreeDV developers saw the radio
-   misbehave when one client removed several waveforms. FlexDV registers five, and
+   misbehave when one client removed several waveforms. FlexDV registers six, and
    on shutdown removes only the first, like freedv-flex does.
-5. **Deviation and polarity.** Set the TX level for about 2.4 kHz peak deviation on
+5. **FLEX-6000 series.** Expected to work through the Pi like the 8000 series; the first
+   on-air report from a 6000 owner will confirm it.
+6. **Deviation and polarity.** Set the TX level for about 2.4 kHz peak deviation on
    M17, using a service monitor or another M17 radio. Use the invert switches if
    stations can't decode you, or you can't decode them.
 

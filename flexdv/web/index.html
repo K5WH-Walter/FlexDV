@@ -425,7 +425,7 @@
       <label title="FlexDV opens the radio's transmit filter to 100..10000 Hz while a FlexDV mode is selected (the filter is global). On leaving: put back what it was, or always the values here (your HF SSB filter).">TX filter after FlexDV<select data-k="radio.txfilter_restore"><option value="previous">What it was before</option><option value="fixed">Always the values here</option></select></label>
       <label title="Also used when what it was can't be known (e.g. FlexDV restarted while a FlexDV mode was selected).">HF TX filter low (Hz)<input data-k="radio.txfilter_restore_lo" type="number" step="10" min="0" max="1000"></label>
       <label>HF TX filter high (Hz)<input data-k="radio.txfilter_restore_hi" type="number" step="50" min="1000" max="10000"></label>
-      <label title="The name D-STAR shows in the radio's mode list. Some programs other than SmartSDR won't select a mode called DSTR (the name FlexRadio's old D-STAR waveform used); try DSTA there. 2-4 capital letters or digits. Takes effect when FlexDV restarts.">D-STAR mode name on the radio<input data-k="radio.dstar_mode_name" maxlength="4" style="text-transform:uppercase"></label>
+      <label title="The name D-STAR shows in the radio's mode list (normally DTR). Programs other than SmartSDR won't select a mode called DSTR, the name FlexRadio's old D-STAR waveform used. 2-4 capital letters or digits. Takes effect when FlexDV restarts.">D-STAR mode name on the radio<input data-k="radio.dstar_mode_name" maxlength="4" style="text-transform:uppercase"></label>
     </div>
   </div>
 </section>

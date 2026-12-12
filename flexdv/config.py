@@ -15,7 +15,7 @@ from typing import Any
 
 SECRET_KEYS = {("dmr", "network", "password"), ("dmr", "network", "tgif_password")}
 
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 DEFAULTS: dict[str, Any] = {
     "config_version": CONFIG_VERSION,
@@ -46,7 +46,7 @@ DEFAULTS: dict[str, Any] = {
         "txfilter_restore": "previous",   # previous (what it was) | fixed (the two values below)
         "txfilter_restore_lo": 100,
         "txfilter_restore_hi": 2900,
-        "dstar_mode_name": "DSTR", # name D-STAR registers under in the radio's mode list
+        "dstar_mode_name": "DTR",  # D-STAR's name in the radio's mode list (DSTR isn't selectable outside SmartSDR)
         "tx_test": "off",          # off | tone1k | tone3k | tone5k | noise
         "tx_test_level": 0.5,
     },
@@ -270,10 +270,16 @@ class Config:
                     and str(drf.get("rpt1", "")).strip():
                 # v0.18.20 keeps a list of repeaters; start it with the one already set
                 drf["repeaters"] = [{"rpt1": drf.get("rpt1", ""), "rpt2": drf.get("rpt2", "")}]
-            if int(saved.get("config_version", 1)) < 2:
-                # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
-                # data on the FLEX-8000, so move to the waveform stream once.
-                self._data["m17"]["rf"]["rx_source"] = "waveform"
+            old = int(saved.get("config_version", 1))
+            if old < 3:
+                if old < 2:
+                    # v0.3.x pages saved "rx_source": "daxiq" as a default; DAX IQ sent no
+                    # data on the FLEX-8000, so move to the waveform stream once.
+                    self._data["m17"]["rf"]["rx_source"] = "waveform"
+                # v0.18.23 saved DSTR as the default name; programs other than SmartSDR
+                # won't select a mode called DSTR, so D-STAR is DTR from v0.18.24 (once)
+                if str(self._data["radio"].get("dstar_mode_name", "")).upper() == "DSTR":
+                    self._data["radio"]["dstar_mode_name"] = "DTR"
                 self._data["config_version"] = CONFIG_VERSION
                 try:
                     self.save()
